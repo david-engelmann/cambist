@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 420" width="920" height="420">
+<rect width="920" height="420" fill="#0d1117" rx="12"/>
+<text x="32" y="38" fill="#f0f6fc" font-family="ui-monospace, monospace" font-size="18" font-weight="700">cambist v1.0.0 - 100k-Episode CRN Scorecard vs Strong Baselines</text>
+<text x="32" y="60" fill="#8b949e" font-family="ui-monospace, monospace" font-size="12">100 SplitMix64 seeds x 1,000 episodes/seed | Empirical C-04 invariants + honest win/tie/loss verdicts</text>
+<line x1="32" y1="76" x2="888" y2="76" stroke="#30363d"/>
+<text x="36" y="102" fill="#58a6ff" font-family="ui-monospace, monospace" font-size="12" font-weight="700">REGIME</text>
+<text x="270" y="102" fill="#58a6ff" font-family="ui-monospace, monospace" font-size="12" font-weight="700">STRONG BASELINE</text>
+<text x="530" y="102" fill="#58a6ff" font-family="ui-monospace, monospace" font-size="12" font-weight="700">MECH VS BASE</text>
+<text x="720" y="102" fill="#58a6ff" font-family="ui-monospace, monospace" font-size="12" font-weight="700">VERDICT</text>
+<line x1="32" y1="114" x2="888" y2="114" stroke="#21262d"/>
+<text x="36" y="140" fill="#e6edf3" font-family="ui-monospace, monospace" font-size="12">vickrey (0% shirk)</text>
+<text x="270" y="140" fill="#8b949e" font-family="ui-monospace, monospace" font-size="12">First-Score (no audit)</text>
+<text x="530" y="140" fill="#f0f6fc" font-family="ui-monospace, monospace" font-size="12">60.28 vs 69.26</text>
+<text x="720" y="140" fill="#f85149" font-family="ui-monospace, monospace" font-size="12" font-weight="700">loss</text>
+<text x="36" y="168" fill="#e6edf3" font-family="ui-monospace, monospace" font-size="12">vickrey (100% shirk)</text>
+<text x="270" y="168" fill="#8b949e" font-family="ui-monospace, monospace" font-size="12">First-Score (no escrow)</text>
+<text x="530" y="168" fill="#f0f6fc" font-family="ui-monospace, monospace" font-size="12">48.46 vs 47.27</text>
+<text x="720" y="168" fill="#10b981" font-family="ui-monospace, monospace" font-size="12" font-weight="700">win</text>
+<text x="36" y="196" fill="#e6edf3" font-family="ui-monospace, monospace" font-size="12">pigou (1.50x surge)</text>
+<text x="270" y="196" fill="#8b949e" font-family="ui-monospace, monospace" font-size="12">Value-Sorted Greedy</text>
+<text x="530" y="196" fill="#f0f6fc" font-family="ui-monospace, monospace" font-size="12">57.16 vs 67.50</text>
+<text x="720" y="196" fill="#f85149" font-family="ui-monospace, monospace" font-size="12" font-weight="700">loss</text>
+<text x="36" y="224" fill="#e6edf3" font-family="ui-monospace, monospace" font-size="12">wald (p0=0.15 null)</text>
+<text x="270" y="224" fill="#8b949e" font-family="ui-monospace, monospace" font-size="12">10-Look Bonf / Naive Z</text>
+<text x="530" y="224" fill="#f0f6fc" font-family="ui-monospace, monospace" font-size="12">FP 0.028 vs 0.406</text>
+<text x="720" y="224" fill="#10b981" font-family="ui-monospace, monospace" font-size="12" font-weight="700">win (&lt;= 0.05 FP)</text>
+<text x="36" y="252" fill="#e6edf3" font-family="ui-monospace, monospace" font-size="12">kantor (0.00 overlap)</text>
+<text x="270" y="252" fill="#8b949e" font-family="ui-monospace, monospace" font-size="12">Value-Per-Token Greedy</text>
+<text x="530" y="252" fill="#f0f6fc" font-family="ui-monospace, monospace" font-size="12">39.92 vs 39.92</text>
+<text x="720" y="252" fill="#d29922" font-family="ui-monospace, monospace" font-size="12" font-weight="700">tie</text>
+<text x="36" y="280" fill="#e6edf3" font-family="ui-monospace, monospace" font-size="12">kantor (0.60 overlap)</text>
+<text x="270" y="280" fill="#8b949e" font-family="ui-monospace, monospace" font-size="12">Value-Per-Token Greedy</text>
+<text x="530" y="280" fill="#f0f6fc" font-family="ui-monospace, monospace" font-size="12">38.17 vs 36.68</text>
+<text x="720" y="280" fill="#10b981" font-family="ui-monospace, monospace" font-size="12" font-weight="700">win</text>
+<text x="36" y="308" fill="#e6edf3" font-family="ui-monospace, monospace" font-size="12">weitzman (homogeneous)</text>
+<text x="270" y="308" fill="#8b949e" font-family="ui-monospace, monospace" font-size="12">Cheapest-First</text>
+<text x="530" y="308" fill="#f0f6fc" font-family="ui-monospace, monospace" font-size="12">69.65 vs 69.65</text>
+<text x="720" y="308" fill="#d29922" font-family="ui-monospace, monospace" font-size="12" font-weight="700">tie</text>
+<text x="36" y="336" fill="#e6edf3" font-family="ui-monospace, monospace" font-size="12">weitzman (mixed spread)</text>
+<text x="270" y="336" fill="#8b949e" font-family="ui-monospace, monospace" font-size="12">Cheapest-First</text>
+<text x="530" y="336" fill="#f0f6fc" font-family="ui-monospace, monospace" font-size="12">76.58 vs 73.57</text>
+<text x="720" y="336" fill="#10b981" font-family="ui-monospace, monospace" font-size="12" font-weight="700">win</text>
+<text x="36" y="364" fill="#e6edf3" font-family="ui-monospace, monospace" font-size="12">deror (0% vs 25% locks)</text>
+<text x="270" y="364" fill="#8b949e" font-family="ui-monospace, monospace" font-size="12">Plain Priority Queue</text>
+<text x="530" y="364" fill="#f0f6fc" font-family="ui-monospace, monospace" font-size="12">37.63 / 28.25 vs 40.47</text>
+<text x="720" y="364" fill="#58a6ff" font-family="ui-monospace, monospace" font-size="12" font-weight="700">loss / loss</text>
+<text x="36" y="400" fill="#8b949e" font-family="ui-monospace, monospace" font-size="11">C-04: VCG max regret=0.0e0 | Deror max karma drift=1.1e-13 | 0 Pigou capacity breaches</text>
+</svg>

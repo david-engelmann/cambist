@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 340" width="800" height="340">
+<rect width="800" height="340" fill="#0d1117" rx="10"/>
+<text x="40" y="34" fill="#f0f6fc" font-family="ui-monospace, monospace" font-size="16" font-weight="700">Pigou Surge Admission vs Value-Greedy and Naive Retry (100k eps/cell)</text>
+<text x="40" y="54" fill="#8b949e" font-family="ui-monospace, monospace" font-size="12">Any local capacity cap prevents 429s; Value-Greedy beats static tolls on stationary i.i.d.</text>
+<line x1="80" y1="70" x2="80" y2="280" stroke="#30363d"/>
+<line x1="80" y1="280" x2="740" y2="280" stroke="#30363d"/>
+<polyline fill="none" stroke="#3b82f6" stroke-width="3" points="90.0,204.1 240.0,171.2 390.0,144.0 540.0,127.5 690.0,110.8"/>
+<polyline fill="none" stroke="#10b981" stroke-width="3" points="90.0,204.1 240.0,174.9 390.0,158.9 540.0,149.3 690.0,139.8"/>
+<polyline fill="none" stroke="#ef4444" stroke-width="3" stroke-dasharray="6,4" points="90.0,204.1 240.0,171.2 390.0,222.2 540.0,241.3 690.0,273.0"/>
+<text x="500" y="88" fill="#3b82f6" font-family="ui-monospace, monospace" font-size="12">Value-Sorted Greedy (Strong)</text>
+<text x="500" y="106" fill="#10b981" font-family="ui-monospace, monospace" font-size="12">Pigou Congestion Controller</text>
+<text x="500" y="124" fill="#ef4444" font-family="ui-monospace, monospace" font-size="12">Naive Unthrottled Retry</text>
+<text x="320" y="318" fill="#8b949e" font-family="ui-monospace, monospace" font-size="12">M/M/1 Load Factor (0.60x to 2.00x)</text>
+</svg>

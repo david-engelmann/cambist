@@ -1,0 +1,58 @@
+[package]
+name = "cambist"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Unified agent-economics and mechanism-design suite re-exporting all 11 Rust mechanism crates plus the embedded scalepan CRN core and ClearingFloor pipeline"
+readme = "../../README.md"
+documentation = "https://docs.rs/cambist"
+keywords = ["ai-agents", "mechanism-design", "economics", "auctions", "sequential-testing"]
+categories = ["algorithms", "mathematics", "science"]
+
+[features]
+default = [
+    "vickrey",
+    "pigou",
+    "walras",
+    "harsanyi",
+    "wald",
+    "chow",
+    "weitzman",
+    "kantor",
+    "brierbook",
+    "kamenica",
+    "deror",
+    "scalepan",
+    "floor",
+]
+scalepan = []
+floor = ["kantor", "pigou", "vickrey", "chow", "brierbook", "wald"]
+vickrey = ["dep:vickrey"]
+pigou = ["dep:pigou"]
+walras = ["dep:walras"]
+harsanyi = ["dep:harsanyi"]
+wald = ["dep:wald"]
+chow = ["dep:chow"]
+weitzman = ["dep:weitzman"]
+kantor = ["dep:kantor"]
+brierbook = ["dep:brierbook"]
+kamenica = ["dep:kamenica"]
+deror = ["dep:deror"]
+
+[dependencies]
+serde = { version = "1.0", features = ["derive"] }
+thiserror = "2.0"
+
+vickrey = { version = "0.4.3", optional = true }
+pigou = { version = "0.4.3", optional = true }
+walras = { version = "0.4.3", optional = true }
+harsanyi = { version = "0.4.3", optional = true }
+wald = { version = "0.5.1", optional = true }
+chow = { version = "0.5.4", optional = true }
+weitzman = { version = "0.4.3", optional = true }
+kantor = { version = "0.4.3", optional = true }
+brierbook = { version = "0.4.4", optional = true }
+kamenica = { version = "0.4.3", optional = true }
+deror = { version = "0.4.3", optional = true }

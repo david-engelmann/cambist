@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 340" width="800" height="340">
+<rect width="800" height="340" fill="#0d1117" rx="10"/>
+<text x="40" y="34" fill="#f0f6fc" font-family="ui-monospace, monospace" font-size="16" font-weight="700">Vickrey VCG + Escrow vs Naive First-Score (100k eps/cell, 100 seeds)</text>
+<text x="40" y="54" fill="#8b949e" font-family="ui-monospace, monospace" font-size="12">Max unilateral misreport regret = 0.0000 (C-04 bound &lt;= 1e-12)</text>
+<line x1="80" y1="70" x2="80" y2="280" stroke="#30363d"/>
+<line x1="80" y1="280" x2="740" y2="280" stroke="#30363d"/>
+<polyline fill="none" stroke="#10b981" stroke-width="3" points="90.0,192.9 214.0,197.5 338.0,204.2 462.0,215.5 586.0,226.3 710.0,237.9"/>
+<polyline fill="none" stroke="#f59e0b" stroke-width="3" stroke-dasharray="6,4" points="90.0,158.8 214.0,167.3 338.0,179.7 462.0,200.8 586.0,221.4 710.0,242.4"/>
+<text x="530" y="88" fill="#10b981" font-family="ui-monospace, monospace" font-size="12">VCG + Slashable Escrow</text>
+<text x="530" y="106" fill="#f59e0b" font-family="ui-monospace, monospace" font-size="12">Naive First-Score (No Bond)</text>
+<text x="320" y="318" fill="#8b949e" font-family="ui-monospace, monospace" font-size="12">Strategic Shirking Rate (0.00 to 1.00)</text>
+</svg>

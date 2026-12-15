@@ -1,0 +1,15 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/cambist",
+    "crates/cambist-py",
+    "crates/cambist-wasm",
+    "crates/cambist-bench",
+]
+
+[workspace.package]
+version = "1.0.0"
+edition = "2024"
+license = "MIT"
+authors = ["David Engelmann"]
+repository = "https://github.com/david-engelmann/cambist"

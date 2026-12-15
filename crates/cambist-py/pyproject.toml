@@ -1,0 +1,36 @@
+[build-system]
+requires = ["maturin>=1.7,<2.0"]
+build-backend = "maturin"
+
+[project]
+name = "cambist"
+version = "1.0.0"
+description = "Unified agent-economics and mechanism-design suite for Rust and Python"
+readme = "../../README.md"
+requires-python = ">=3.10"
+license = { file = "../../LICENSE" }
+authors = [{ name = "David Engelmann" }]
+keywords = ["ai-agents", "mechanism-design", "economics", "auctions", "sequential-testing"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Science/Research",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Rust",
+    "Typing :: Typed",
+]
+
+[project.urls]
+Homepage = "https://david-engelmann.github.io/cambist"
+Repository = "https://github.com/david-engelmann/cambist"
+Documentation = "https://docs.rs/cambist"
+
+[tool.maturin]
+python-source = "python"
+module-name = "cambist._cambist"
+features = ["extension-module"]

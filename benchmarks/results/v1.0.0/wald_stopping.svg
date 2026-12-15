@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 340" width="800" height="340">
+<rect width="800" height="340" fill="#0d1117" rx="10"/>
+<text x="40" y="34" fill="#f0f6fc" font-family="ui-monospace, monospace" font-size="16" font-weight="700">Wald E-Process (ONS + Futility) vs SPRT and 10-Look Bonferroni</text>
+<text x="40" y="54" fill="#8b949e" font-family="ui-monospace, monospace" font-size="12">Mean samples to decision (N_max = 200, p0 = 0.15, alpha = 0.05, 100 seeds)</text>
+<line x1="80" y1="70" x2="80" y2="280" stroke="#30363d"/>
+<line x1="80" y1="280" x2="740" y2="280" stroke="#30363d"/>
+<polyline fill="none" stroke="#10b981" stroke-width="3" points="90.0,255.5 214.0,242.4 338.0,214.2 462.0,175.0 586.0,222.2 710.0,256.9"/>
+<polyline fill="none" stroke="#3b82f6" stroke-width="3" stroke-dasharray="6,4" points="90.0,80.0 214.0,80.3 338.0,85.8 462.0,121.2 586.0,231.4 710.0,259.2"/>
+<polyline fill="none" stroke="#f59e0b" stroke-width="3" stroke-dasharray="3,4" points="90.0,80.0 214.0,80.2 338.0,83.9 462.0,116.7 586.0,220.4 710.0,250.2"/>
+<text x="470" y="88" fill="#10b981" font-family="ui-monospace, monospace" font-size="12">Wald EProcess (ONS + Futility)</text>
+<text x="470" y="106" fill="#3b82f6" font-family="ui-monospace, monospace" font-size="12">Classic Reject-Only SPRT (p1=0.30)</text>
+<text x="470" y="124" fill="#f59e0b" font-family="ui-monospace, monospace" font-size="12">10-Look Bonferroni Group Seq</text>
+<text x="315" y="318" fill="#8b949e" font-family="ui-monospace, monospace" font-size="12">True Failure Rate (0.05 to 0.45)</text>
+</svg>
