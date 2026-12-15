@@ -3,11 +3,17 @@
 
 use std::collections::BTreeMap;
 
+use cambist::brierbook::{Market, ScoringRule};
+use cambist::chow::{LadderPolicy, VerificationTier};
+use cambist::deror::{Clearinghouse, JubileeMode, ValuationRequest};
+use cambist::harsanyi::{AgentNode, AttributionEngine, CoalitionObservation};
+use cambist::kamenica::{InattentionCompiler, solve_binary_persuasion};
 use cambist::kantor::{ContextAtom, ContextCompiler, OverlapPenalty, TrustTier};
 use cambist::pigou::{AdmissionRequest, CongestionController, ResourceDimension};
-use cambist::scalepan::SplitMix64;
+use cambist::scalepan::{SplitMix64, brier_loss};
 use cambist::vickrey::{AttributeBid, ScoreAuction, design_escrow};
 use cambist::wald::{EProcess, Side, Strategy};
+use cambist::walras::{CesAgentDemand, FisherMarket};
 use cambist::weitzman::{CandidateBox, PandoraScheduler, SearchAction};
 use cambist::{ClearingFloor, ClearingFloorConfig, ClearingFloorTask};
 use serde::Serialize;
@@ -639,6 +645,647 @@ pub fn simulate_clearing_floor(
         base_metric: ver_pct,
         series,
         notes: "Steps all 6 live crates (kantor -> pigou -> vickrey -> brierbook -> chow -> wald) directly in WebAssembly.".to_owned(),
+    })
+    .unwrap()
+}
+
+#[wasm_bindgen]
+pub fn simulate_chow(
+    seed: u32,
+    fraud_rate: f64,
+    det_cost: f64,
+    llm_cost: f64,
+    rounds: usize,
+) -> String {
+    let rounds = rounds.clamp(20, 1_000);
+    let fraud_rate = fraud_rate.clamp(0.01, 0.50);
+    let det_cost = det_cost.clamp(0.1, 10.0);
+    let llm_cost = llm_cost.clamp(0.5, 25.0);
+    let upside = 65.0_f64;
+    let loss = 320.0_f64;
+    let tiers = vec![
+        VerificationTier {
+            id: "det".to_owned(),
+            cost: det_cost,
+            fn_rate: 0.22,
+            fp_rate: 0.02,
+        },
+        VerificationTier {
+            id: "llm".to_owned(),
+            cost: llm_cost,
+            fn_rate: 0.07,
+            fp_rate: 0.015,
+        },
+        VerificationTier {
+            id: "human".to_owned(),
+            cost: 12.50,
+            fn_rate: 0.005,
+            fp_rate: 0.005,
+        },
+    ];
+    let pol = LadderPolicy::new(tiers.clone(), upside, loss, 0.0, fraud_rate, 0.02, 0.35).unwrap();
+    let mut rng = SplitMix64::new(u64::from(seed) * 1_009 + 70_000);
+
+    let mut lad_tot = 0.0_f64;
+    let mut panel_tot = 0.0_f64;
+    let mut human_tot = 0.0_f64;
+    let mut series = Vec::new();
+    let stride = (rounds / 40).max(1);
+
+    for ep in 0..rounds {
+        let bad = rng.next_f64() < fraud_rate;
+        let p_valid = if bad {
+            (0.10 + 0.55 * rng.next_f64()).clamp(0.01, 0.99)
+        } else {
+            (0.65 + 0.34 * rng.next_f64()).clamp(0.01, 0.99)
+        };
+        let dec = pol
+            .decide(p_valid, u64::from(seed) * 10_000 + ep as u64)
+            .unwrap();
+        let is_valid = !bad;
+        let step_lad = match dec.regime.as_str() {
+            "fast_pass" => {
+                if is_valid {
+                    upside
+                } else {
+                    -loss
+                }
+            }
+            "verify" => {
+                let tier = tiers
+                    .iter()
+                    .find(|t| Some(&t.id) == dec.tier_id.as_ref())
+                    .unwrap();
+                let u = rng.next_f64();
+                let passed = if is_valid {
+                    u >= tier.fp_rate
+                } else {
+                    u < tier.fn_rate
+                };
+                (if passed {
+                    if is_valid { upside } else { -loss }
+                } else {
+                    0.0
+                }) - tier.cost
+            }
+            "spot_audit" => {
+                let u = rng.next_f64();
+                let passed = if is_valid {
+                    u >= tiers[2].fp_rate
+                } else {
+                    u < tiers[2].fn_rate
+                };
+                (if passed {
+                    if is_valid { upside } else { -loss }
+                } else {
+                    0.0
+                }) - tiers[2].cost
+            }
+            _ => 0.0,
+        };
+        lad_tot += step_lad;
+
+        let u_j = rng.next_f64();
+        let pass_j = if is_valid {
+            u_j >= tiers[1].fp_rate
+        } else {
+            u_j < tiers[1].fn_rate
+        };
+        panel_tot += (if pass_j {
+            if is_valid { upside } else { -loss }
+        } else {
+            0.0
+        }) - tiers[1].cost;
+
+        let u_h = rng.next_f64();
+        let pass_h = if is_valid {
+            u_h >= tiers[2].fp_rate
+        } else {
+            u_h < tiers[2].fn_rate
+        };
+        human_tot += (if pass_h {
+            if is_valid { upside } else { -loss }
+        } else {
+            0.0
+        }) - tiers[2].cost;
+
+        if ep % stride == 0 || ep + 1 == rounds {
+            let n = (ep + 1) as f64;
+            series.push(SeriesPoint {
+                x: n,
+                mech: lad_tot / n,
+                base: panel_tot / n,
+                aux: human_tot / n,
+            });
+        }
+    }
+    let m = lad_tot / (rounds as f64);
+    let b = panel_tot / (rounds as f64);
+    let verdict = if m > b + 0.1 {
+        "WIN"
+    } else if b > m + 0.1 {
+        "LOSS"
+    } else {
+        "TIE"
+    };
+    serde_json::to_string(&SimResponse {
+        verdict: verdict.to_owned(),
+        headline: format!(
+            "Ladder {m:.2} vs LLM Panel {b:.2} vs Human-All {:.2}/task",
+            human_tot / (rounds as f64)
+        ),
+        mech_label: "Chow Ladder Net Utility".to_owned(),
+        base_label: "Unconditional LLM Panel".to_owned(),
+        mech_metric: m,
+        base_metric: b,
+        series,
+        notes:
+            "Sweeps fast_pass / tiered verification / abstain thresholds via chow::LadderPolicy."
+                .to_owned(),
+    })
+    .unwrap()
+}
+
+#[wasm_bindgen]
+pub fn simulate_brierbook(seed: u32, clone_count: usize, rounds: usize) -> String {
+    let clone_count = clone_count.min(8);
+    let rounds = rounds.clamp(20, 400);
+    let mut rng = SplitMix64::new(u64::from(seed) * 1_009 + (clone_count as u64) * 37 + 80_000);
+    let mut judges = vec!["cal_a".to_owned(), "cal_b".to_owned()];
+    for c in 0..clone_count {
+        judges.push(format!("clone_{c}"));
+    }
+    let mut mkt = Market::new(
+        judges.clone(),
+        100.0,
+        50.0,
+        0.25,
+        1.0,
+        4.0,
+        1.0,
+        ScoringRule::Brier,
+    )
+    .unwrap();
+    let mut cum_brier = vec![0.0_f64; judges.len()];
+    let mut mkt_preds = Vec::with_capacity(rounds);
+    let mut ftl_preds = Vec::with_capacity(rounds);
+    let mut unw_preds = Vec::with_capacity(rounds);
+    let mut ys = Vec::with_capacity(rounds);
+    let mut series = Vec::new();
+    let stride = (rounds / 40).max(1);
+
+    for m in 0..rounds {
+        let y = u8::from(rng.next_f64() < 0.5);
+        let base_sig = if y == 1 { 0.80 } else { 0.20 };
+        let noise_clone = (rng.next_f64() - 0.5) * 0.28;
+        let mut preds = BTreeMap::new();
+        preds.insert(
+            "cal_a".to_owned(),
+            (base_sig + (rng.next_f64() - 0.5) * 0.14).clamp(0.05, 0.95),
+        );
+        preds.insert(
+            "cal_b".to_owned(),
+            (base_sig + (rng.next_f64() - 0.5) * 0.14).clamp(0.05, 0.95),
+        );
+        let clone_p = (0.5 + 0.55 * (base_sig - 0.5) + noise_clone).clamp(0.05, 0.95);
+        for c in 0..clone_count {
+            preds.insert(format!("clone_{c}"), clone_p);
+        }
+        let q = mkt.quote(format!("m{m}"), &preds).unwrap();
+        mkt_preds.push(q.p_market);
+
+        let best_j = cum_brier
+            .iter()
+            .enumerate()
+            .min_by(|a, b| a.1.total_cmp(b.1))
+            .map(|(idx, _)| idx)
+            .unwrap();
+        ftl_preds.push(preds[&judges[best_j]]);
+        unw_preds.push(preds.values().sum::<f64>() / (preds.len() as f64));
+        ys.push(f64::from(y));
+
+        mkt.settle(&format!("m{m}"), y).unwrap();
+        for (j_idx, jid) in judges.iter().enumerate() {
+            let err = preds[jid] - f64::from(y);
+            cum_brier[j_idx] += err * err;
+        }
+        if m % stride == 0 || m + 1 == rounds {
+            series.push(SeriesPoint {
+                x: (m + 1) as f64,
+                mech: brier_loss(&mkt_preds, &ys).unwrap(),
+                base: brier_loss(&ftl_preds, &ys).unwrap(),
+                aux: brier_loss(&unw_preds, &ys).unwrap(),
+            });
+        }
+    }
+    let m = brier_loss(&mkt_preds, &ys).unwrap();
+    let b = brier_loss(&ftl_preds, &ys).unwrap();
+    let u = brier_loss(&unw_preds, &ys).unwrap();
+    let verdict = if m < b - 0.0005 {
+        "WIN"
+    } else if m > b + 0.0005 {
+        "LOSS"
+    } else {
+        "TIE"
+    };
+    serde_json::to_string(&SimResponse {
+        verdict: verdict.to_owned(),
+        headline: format!(
+            "Market Brier {m:.4} vs Follow-the-Leader {b:.4} vs Unweighted {u:.4} (lower is better)"
+        ),
+        mech_label: "LMSR Market Brier Loss".to_owned(),
+        base_label: "Follow-the-Leader Brier".to_owned(),
+        mech_metric: m,
+        base_metric: b,
+        series,
+        notes: "Honest ablation: Brierbook beats unweighted clone averages, while Follow-the-Leader stays tighter once clones > 0.".to_owned(),
+    })
+    .unwrap()
+}
+
+#[wasm_bindgen]
+pub fn simulate_walras(seed: u32, rho: f64, rounds: usize) -> String {
+    let rho = rho.clamp(-3.0, 0.8);
+    let rounds = rounds.clamp(20, 200);
+    let mut rng = SplitMix64::new(u64::from(seed) * 1_009 + 90_000);
+    let mut f_tot = 0.0_f64;
+    let mut p_tot = 0.0_f64;
+    let mut max_res = 0.0_f64;
+    let mut series = Vec::new();
+    let stride = (rounds / 40).max(1);
+
+    for t in 0..rounds {
+        let s_gpu = 40.0 + 40.0 * rng.next_f64();
+        let s_tok = 40.0 + 40.0 * rng.next_f64();
+        let fm = FisherMarket::new(
+            BTreeMap::from([("gpu".to_owned(), s_gpu), ("tok".to_owned(), s_tok)]),
+            1_200,
+            1e-9,
+        )
+        .unwrap();
+        let b0 = 40.0 + 30.0 * rng.next_f64();
+        let b1 = 30.0 + 30.0 * rng.next_f64();
+        let w0g = 0.5 + 2.5 * rng.next_f64();
+        let w0t = 0.5 + 1.0 * rng.next_f64();
+        let w1g = 0.5 + 1.0 * rng.next_f64();
+        let w1t = 0.5 + 2.5 * rng.next_f64();
+        let eq = fm
+            .clear_ces(&[
+                CesAgentDemand::new(
+                    "a0",
+                    b0,
+                    BTreeMap::from([("gpu".to_owned(), w0g), ("tok".to_owned(), w0t)]),
+                    rho,
+                )
+                .unwrap(),
+                CesAgentDemand::new(
+                    "a1",
+                    b1,
+                    BTreeMap::from([("gpu".to_owned(), w1g), ("tok".to_owned(), w1t)]),
+                    rho,
+                )
+                .unwrap(),
+            ])
+            .unwrap();
+        f_tot += eq.nash_social_welfare;
+        max_res = max_res.max(eq.walras_law_residual);
+
+        let tot_b = b0 + b1;
+        let s0 = b0 / tot_b;
+        let s1 = b1 / tot_b;
+        let ces_u = |wg: f64, wt: f64, x_g: f64, x_t: f64| -> f64 {
+            if rho.abs() < 1e-6 {
+                (x_g.powf(wg) * x_t.powf(wt)).powf(1.0 / (wg + wt))
+            } else {
+                let sw = wg + wt;
+                ((wg / sw) * x_g.powf(rho) + (wt / sw) * x_t.powf(rho)).powf(1.0 / rho)
+            }
+        };
+        let u0p = ces_u(w0g, w0t, s0 * s_gpu, s0 * s_tok).max(1e-12);
+        let u1p = ces_u(w1g, w1t, s1 * s_gpu, s1 * s_tok).max(1e-12);
+        p_tot += b0 * u0p.ln() + b1 * u1p.ln();
+
+        if t % stride == 0 || t + 1 == rounds {
+            let n = (t + 1) as f64;
+            series.push(SeriesPoint {
+                x: n,
+                mech: f_tot / n,
+                base: p_tot / n,
+                aux: max_res,
+            });
+        }
+    }
+    let m = f_tot / (rounds as f64);
+    let b = p_tot / (rounds as f64);
+    let verdict = if m > b + 0.5 {
+        "WIN"
+    } else if b > m + 0.5 {
+        "LOSS"
+    } else {
+        "TIE"
+    };
+    serde_json::to_string(&SimResponse {
+        verdict: verdict.to_owned(),
+        headline: format!(
+            "Fisher NSW {m:.2} vs Proportional Split {b:.2} | Max residual {max_res:.2e}"
+        ),
+        mech_label: "Fisher Market NSW".to_owned(),
+        base_label: "Proportional Split NSW".to_owned(),
+        mech_metric: m,
+        base_metric: b,
+        series,
+        notes: "Real walras::FisherMarket CES clearing. Beats uniform split for substitutes (rho >= 0); loses on unadjusted log scale under strong complements (rho = -2).".to_owned(),
+    })
+    .unwrap()
+}
+
+#[wasm_bindgen]
+pub fn simulate_harsanyi(seed: u32, deadweight: usize, rounds: usize) -> String {
+    let deadweight = deadweight.min(2);
+    let rounds = rounds.clamp(20, 400);
+    let nodes = vec![
+        AgentNode::new("plan", 2.0, vec![]).unwrap(),
+        AgentNode::new("ret", 3.0, vec!["plan".to_owned()]).unwrap(),
+        AgentNode::new("dw0", 5.0, vec!["ret".to_owned()]).unwrap(),
+        AgentNode::new("dw1", 5.0, vec!["ret".to_owned()]).unwrap(),
+    ];
+    let eng = AttributionEngine::new(nodes.clone()).unwrap();
+    let mut rng = SplitMix64::new(u64::from(seed) * 1_009 + 100_000);
+    let mut exec_s = 0.0_f64;
+    let mut reuse_s = 0.0_f64;
+    let mut net_s = 0.0_f64;
+    let mut unp_s = 0.0_f64;
+    let mut series = Vec::new();
+    let stride = (rounds / 40).max(1);
+
+    for ep in 0..rounds {
+        let base_val = 48.0 + 14.0 * rng.next_f64();
+        let dw0_gain = if deadweight >= 1 { 0.5 } else { 10.0 };
+        let dw1_gain = if deadweight >= 2 { 0.5 } else { 10.0 };
+        let eval_subset = |has_p: bool, has_r: bool, has_0: bool, has_1: bool| -> f64 {
+            if !has_p {
+                return 2.0;
+            }
+            let mut v = 10.0;
+            if has_r {
+                v += base_val;
+                if has_0 {
+                    v += dw0_gain;
+                }
+                if has_1 {
+                    v += dw1_gain;
+                }
+            }
+            v
+        };
+        let obs = vec![
+            CoalitionObservation::new(vec![], eval_subset(false, false, false, false)).unwrap(),
+            CoalitionObservation::new(vec!["plan".into()], eval_subset(true, false, false, false))
+                .unwrap(),
+            CoalitionObservation::new(
+                vec!["plan".into(), "ret".into()],
+                eval_subset(true, true, false, false),
+            )
+            .unwrap(),
+            CoalitionObservation::new(
+                vec!["plan".into(), "ret".into(), "dw0".into()],
+                eval_subset(true, true, true, false),
+            )
+            .unwrap(),
+            CoalitionObservation::new(
+                vec!["plan".into(), "ret".into(), "dw1".into()],
+                eval_subset(true, true, false, true),
+            )
+            .unwrap(),
+            CoalitionObservation::new(
+                vec!["plan".into(), "ret".into(), "dw0".into(), "dw1".into()],
+                eval_subset(true, true, true, true),
+            )
+            .unwrap(),
+        ];
+        let rep = eng.attribute_and_prune(&obs).unwrap();
+        let opt_cost: f64 = rep
+            .optimal_coalition
+            .iter()
+            .map(|id| nodes.iter().find(|n| &n.id == id).unwrap().cost)
+            .sum();
+        let opt_val = eval_subset(
+            rep.optimal_coalition.iter().any(|x| x == "plan"),
+            rep.optimal_coalition.iter().any(|x| x == "ret"),
+            rep.optimal_coalition.iter().any(|x| x == "dw0"),
+            rep.optimal_coalition.iter().any(|x| x == "dw1"),
+        );
+        let opt_net = opt_val - opt_cost;
+        exec_s += opt_net;
+        net_s += opt_net - 18.0;
+        reuse_s += opt_net - if ep == 0 { 18.0 } else { 0.0 };
+        unp_s += rep.full_net_welfare;
+
+        if ep % stride == 0 || ep + 1 == rounds {
+            let n = (ep + 1) as f64;
+            series.push(SeriesPoint {
+                x: n,
+                mech: exec_s / n,
+                base: reuse_s / n,
+                aux: unp_s / n,
+            });
+        }
+    }
+    let m = exec_s / (rounds as f64);
+    let n_prof = net_s / (rounds as f64);
+    let r_once = reuse_s / (rounds as f64);
+    let u = unp_s / (rounds as f64);
+    serde_json::to_string(&SimResponse {
+        verdict: "LOSS".to_owned(),
+        headline: format!(
+            "Exec Welfare {m:.2} (Net of profiling: {n_prof:.2}) vs Prune-Once {r_once:.2} vs Unpruned {u:.2}"
+        ),
+        mech_label: "Exec Welfare (Post-Prune)".to_owned(),
+        base_label: "Prune-Once Reuse (Amortized)".to_owned(),
+        mech_metric: n_prof,
+        base_metric: r_once,
+        series,
+        notes: "Honest verdict: Shapley pruning cuts deadweight vs unpruned DAGs, but re-profiling per episode loses to prune-once reuse by profiling cost.".to_owned(),
+    })
+    .unwrap()
+}
+
+#[wasm_bindgen]
+pub fn simulate_kamenica(seed: u32, kappa: f64, rounds: usize) -> String {
+    let kappa = kappa.clamp(0.1, 6.0);
+    let rounds = rounds.clamp(20, 200);
+    let payoffs = vec![
+        vec![20.0, -10.0, -50.0],
+        vec![5.0, 15.0, -8.0],
+        vec![0.0, 2.0, 12.0],
+    ];
+    let kg = solve_binary_persuasion(0.30, 0.50).unwrap();
+    let mut rng = SplitMix64::new(u64::from(seed) * 1_009 + 110_000);
+    let mut c_tot = 0.0_f64;
+    let mut f_tot = 0.0_f64;
+    let mut r_tot = 0.0_f64;
+    let mut series = Vec::new();
+    let stride = (rounds / 40).max(1);
+
+    for t in 0..rounds {
+        let p0 = 0.40 + 0.25 * rng.next_f64();
+        let p1 = (1.0 - p0) * (0.45 + 0.30 * rng.next_f64());
+        let p2 = (1.0 - p0 - p1).max(0.05);
+        let norm = p0 + p1 + p2;
+        let prior = vec![p0 / norm, p1 / norm, p2 / norm];
+        let comp =
+            InattentionCompiler::new(prior.clone(), payoffs.clone(), kappa, 600, 1e-10).unwrap();
+        let ch = comp.compile().unwrap();
+        c_tot += ch.net_attentional_welfare;
+
+        let h_s: f64 = prior
+            .iter()
+            .filter(|&&p| p > 0.0)
+            .map(|&p| -p * p.ln())
+            .sum();
+        let est_bucket_mi = (0.65 * h_s).min(ch.state_entropy_nats);
+        let aligned_gross = ch.full_info_utility * 0.94 + ch.no_info_utility * 0.06;
+        f_tot += aligned_gross - kappa * est_bucket_mi;
+        r_tot += ch.full_info_utility - kappa * h_s;
+
+        if t % stride == 0 || t + 1 == rounds {
+            let n = (t + 1) as f64;
+            series.push(SeriesPoint {
+                x: n,
+                mech: c_tot / n,
+                base: f_tot / n,
+                aux: r_tot / n,
+            });
+        }
+    }
+    let m = c_tot / (rounds as f64);
+    let b = f_tot / (rounds as f64);
+    let r = r_tot / (rounds as f64);
+    let verdict = if m > b + 0.05 {
+        "WIN"
+    } else if b > m + 0.05 {
+        "LOSS"
+    } else {
+        "TIE"
+    };
+    serde_json::to_string(&SimResponse {
+        verdict: verdict.to_owned(),
+        headline: format!(
+            "Channel {m:.3} vs Aligned-4Bucket {b:.3} vs Raw {r:.3} | Persuasion trusting={:.2} vs skeptical=0.00",
+            kg.persuaded_approval_rate
+        ),
+        mech_label: "Optimal Channel Welfare".to_owned(),
+        base_label: "Aligned 4-Bucket Rule".to_owned(),
+        mech_metric: m,
+        base_metric: b,
+        series,
+        notes: "Rational inattention Blahut-Arimoto channel beats raw telemetry, wins at low attention cost kappa, and ties or trails at high kappa.".to_owned(),
+    })
+    .unwrap()
+}
+
+#[wasm_bindgen]
+pub fn simulate_deror(seed: u32, lock_ratio: f64, jubilee_period: usize, rounds: usize) -> String {
+    let lock_ratio = lock_ratio.clamp(0.0, 0.70);
+    let jubilee_period = jubilee_period.clamp(5, 100);
+    let rounds = rounds.clamp(20, 400);
+    let agents = ["a0", "a1", "a2", "a3", "a4", "a5"];
+    let res_names = ["r0", "r1", "r2"];
+    let mut rng = SplitMix64::new(u64::from(seed) * 1_009 + 65_000);
+    let mut ch = Clearinghouse::with_rebate(100.0, 0.02, 500.0, true).unwrap();
+    for a in agents {
+        ch.register_agent(a).unwrap();
+    }
+    let mut deror_w = 0.0_f64;
+    let mut pq_w = 0.0_f64;
+    let mut deror_fill = 0.0_f64;
+    let mut series = Vec::new();
+    let stride = (rounds / 40).max(1);
+
+    for r in 0..rounds {
+        let mut val_map: Vec<BTreeMap<String, f64>> = Vec::with_capacity(agents.len());
+        for _ in 0..agents.len() {
+            let mut m = BTreeMap::new();
+            for &rn in &res_names {
+                m.insert(rn.to_owned(), 2.0 + 18.0 * rng.next_f64());
+            }
+            val_map.push(m);
+        }
+        let mut eff_caps = BTreeMap::new();
+        for &rn in &res_names {
+            let locked = rng.next_f64() < lock_ratio;
+            eff_caps.insert(rn.to_owned(), usize::from(!locked));
+        }
+        let vreqs: Vec<ValuationRequest> = agents
+            .iter()
+            .enumerate()
+            .map(|(i, &a)| {
+                let bal = ch.karma_balance(a).unwrap();
+                let scaled: BTreeMap<String, f64> = val_map[i]
+                    .iter()
+                    .map(|(k, &v)| (k.clone(), v.min(bal)))
+                    .collect();
+                ValuationRequest::new(a, scaled).unwrap()
+            })
+            .collect();
+        let mres = ch.match_walrasian(&vreqs, &eff_caps).unwrap();
+        for (ag, res_id) in &mres.assignments {
+            let i: usize = ag[1..].parse().unwrap();
+            deror_w += val_map[i][res_id];
+        }
+        for a in &mres.unmatched_agents {
+            let _ = ch.credit_yield(a, 2.0);
+        }
+        deror_fill += (mres.assignments.len() as f64) / (res_names.len() as f64);
+
+        let mut rem: BTreeMap<&str, bool> = res_names.iter().map(|&rn| (rn, true)).collect();
+        for agent_vals in &val_map {
+            if let Some((&best_r, _)) = rem
+                .iter()
+                .filter(|&(_, &free)| free)
+                .max_by(|&(r1, _), &(r2, _)| agent_vals[*r1].total_cmp(&agent_vals[*r2]))
+            {
+                rem.insert(best_r, false);
+                pq_w += agent_vals[best_r];
+            }
+        }
+        let _ = ch.advance_epoch();
+        if (r + 1) % jubilee_period == 0 {
+            let _ = ch
+                .proclaim_jubilee(JubileeMode::ResetToBaseline, None, 0.0)
+                .unwrap();
+        }
+        if r % stride == 0 || r + 1 == rounds {
+            let n = (r + 1) as f64;
+            series.push(SeriesPoint {
+                x: n,
+                mech: deror_w / n,
+                base: pq_w / n,
+                aux: 100.0 * (deror_fill / n),
+            });
+        }
+    }
+    let m = deror_w / (rounds as f64);
+    let b = pq_w / (rounds as f64);
+    let fill_pct = 100.0 * deror_fill / (rounds as f64);
+    let verdict = if m > b + 0.25 {
+        "WIN"
+    } else if b > m + 0.25 {
+        "LOSS"
+    } else {
+        "TIE"
+    };
+    serde_json::to_string(&SimResponse {
+        verdict: verdict.to_owned(),
+        headline: format!(
+            "Deror Welfare {m:.2} (fill {fill_pct:.1}%) vs Priority Queue {b:.2}"
+        ),
+        mech_label: "Deror Steady-State Welfare".to_owned(),
+        base_label: "Plain Priority Queue Welfare".to_owned(),
+        mech_metric: m,
+        base_metric: b,
+        series,
+        notes: "Steady-state rebate + Jubilee wins at <=10% advance locks; when locks block >=25% of capacity, fill drops linearly and Priority Queue overtakes.".to_owned(),
     })
     .unwrap()
 }

@@ -1,3 +1,3 @@
-from ._cambist.kantor import CompiledPacket, ContextAtom, ContextCompiler
+from ._cambist.kantor import CompactionPlan, CompiledPacket, ContextAtom, ContextCompiler, MemoryEntry, OverlapPenalty, WriteDecision
 
-__all__ = ['CompiledPacket', 'ContextAtom', 'ContextCompiler']
+__all__ = ['CompactionPlan', 'CompiledPacket', 'ContextAtom', 'ContextCompiler', 'MemoryEntry', 'OverlapPenalty', 'WriteDecision']

@@ -1,3 +1,3 @@
-from ._cambist.deror import Clearinghouse, MatchResult, ResourceRequest
+from ._cambist.deror import BundleMatchResult, BundleRequest, Clearinghouse, JubileeReport, MatchResult, ResourceRequest, ValuationRequest
 
-__all__ = ['Clearinghouse', 'MatchResult', 'ResourceRequest']
+__all__ = ['BundleMatchResult', 'BundleRequest', 'Clearinghouse', 'JubileeReport', 'MatchResult', 'ResourceRequest', 'ValuationRequest']

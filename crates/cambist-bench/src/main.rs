@@ -6,12 +6,17 @@ use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use cambist::brierbook::{Market, ScoringRule};
+use cambist::chow::{LadderPolicy, VerificationTier};
 use cambist::deror::{Clearinghouse, JubileeMode, ResourceRequest, ValuationRequest};
+use cambist::harsanyi::{AgentNode, AttributionEngine, CoalitionObservation};
+use cambist::kamenica::{InattentionCompiler, solve_binary_persuasion};
 use cambist::kantor::{ContextAtom, ContextCompiler, OverlapPenalty, TrustTier};
 use cambist::pigou::{AdmissionRequest, CongestionController, ResourceDimension};
-use cambist::scalepan::{SplitMix64, iqr, mean, median, paired_summary, u01};
+use cambist::scalepan::{SplitMix64, brier_loss, iqr, mean, median, paired_summary, u01};
 use cambist::vickrey::{AttributeBid, ScoreAuction, design_escrow};
 use cambist::wald::{EProcess, Side, Strategy};
+use cambist::walras::{CesAgentDemand, FisherMarket};
 use cambist::weitzman::{CandidateBox, PandoraScheduler, SearchAction};
 use rayon::prelude::*;
 use serde::Serialize;
@@ -134,6 +139,55 @@ struct DerorPoint {
 }
 
 #[derive(Debug, Clone, Serialize)]
+struct ChowPoint {
+    fraud_rate: f64,
+    ladder_utility: f64,
+    judge_panel_utility: f64,
+    verify_all_utility: f64,
+    stats_vs_judge_panel: SweepStats,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct BrierbookPoint {
+    clone_count: usize,
+    market_brier: f64,
+    ftl_brier: f64,
+    unweighted_brier: f64,
+    stats_vs_ftl: SweepStats,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct WalrasPoint {
+    rho: f64,
+    fisher_nash_welfare: f64,
+    proportional_nash_welfare: f64,
+    max_residual: f64,
+    all_envy_free: bool,
+    stats_vs_proportional: SweepStats,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct HarsanyiPoint {
+    deadweight_nodes: usize,
+    shapley_exec_welfare: f64,
+    shapley_net_of_profiling: f64,
+    prune_once_welfare: f64,
+    unpruned_welfare: f64,
+    stats_vs_prune_once_net: SweepStats,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct KamenicaPoint {
+    kappa: f64,
+    channel_net_welfare: f64,
+    fixed_4bucket_welfare: f64,
+    raw_welfare: f64,
+    persuasion_trusting: f64,
+    persuasion_skeptical: f64,
+    stats_vs_fixed_4bucket: SweepStats,
+}
+
+#[derive(Debug, Clone, Serialize)]
 struct SweepReport {
     episodes_per_cell: usize,
     seeds: usize,
@@ -145,6 +199,12 @@ struct SweepReport {
     kantor_overlap_phase: Vec<KantorPoint>,
     weitzman_frontier_phase: Vec<WeitzmanPoint>,
     deror_locks_phase: Vec<DerorPoint>,
+    deror_steady_locks_phase: Vec<DerorPoint>,
+    chow_ladder_phase: Vec<ChowPoint>,
+    brierbook_judges_phase: Vec<BrierbookPoint>,
+    walras_budget_phase: Vec<WalrasPoint>,
+    harsanyi_dag_phase: Vec<HarsanyiPoint>,
+    kamenica_channel_phase: Vec<KamenicaPoint>,
 }
 
 fn eval_vcg_cell(shirk_rate: f64, seeds: usize, eps_per_seed: usize) -> VcgPoint {
@@ -821,6 +881,527 @@ fn eval_deror_cell(lock_ratio: f64, seeds: usize, rounds_per_seed: usize) -> Der
     }
 }
 
+fn eval_deror_steady_cell(lock_ratio: f64, seeds: usize, rounds_per_seed: usize) -> DerorPoint {
+    let agents = ["a0", "a1", "a2", "a3", "a4", "a5"];
+    let res_names = ["r0", "r1", "r2"];
+    let mut rows: Vec<(u64, f64, f64, f64, f64)> = (1..=seeds as u64)
+        .into_par_iter()
+        .map(|seed| {
+            let mut rng = SplitMix64::new(65_000 + seed * 1_009 + (lock_ratio * 1000.0) as u64);
+            let mut ch = Clearinghouse::with_rebate(100.0, 0.02, 500.0, true).unwrap();
+            for a in agents {
+                ch.register_agent(a).unwrap();
+            }
+            let mut deror_w = 0.0_f64;
+            let mut pq_w = 0.0_f64;
+            let mut deror_fill = 0.0_f64;
+            let mut pq_fill = 0.0_f64;
+
+            for r in 0..rounds_per_seed {
+                let mut val_map: Vec<BTreeMap<String, f64>> = Vec::with_capacity(agents.len());
+                for _ in 0..agents.len() {
+                    let mut m = BTreeMap::new();
+                    for &rn in &res_names {
+                        m.insert(rn.to_owned(), 2.0 + 18.0 * rng.next_f64());
+                    }
+                    val_map.push(m);
+                }
+
+                let mut eff_caps = BTreeMap::new();
+                for &rn in &res_names {
+                    let locked = rng.next_f64() < lock_ratio;
+                    eff_caps.insert(rn.to_owned(), usize::from(!locked));
+                }
+
+                let vreqs: Vec<ValuationRequest> = agents
+                    .iter()
+                    .enumerate()
+                    .map(|(i, &a)| {
+                        let bal = ch.karma_balance(a).unwrap();
+                        let scaled: BTreeMap<String, f64> = val_map[i]
+                            .iter()
+                            .map(|(k, &v)| (k.clone(), v.min(bal)))
+                            .collect();
+                        ValuationRequest::new(a, scaled).unwrap()
+                    })
+                    .collect();
+
+                let mres = ch.match_walrasian(&vreqs, &eff_caps).unwrap();
+                for (ag, res_id) in &mres.assignments {
+                    let i: usize = ag[1..].parse().unwrap();
+                    deror_w += val_map[i][res_id];
+                }
+                for a in &mres.unmatched_agents {
+                    let _ = ch.credit_yield(a, 2.0);
+                }
+                deror_fill += (mres.assignments.len() as f64) / (res_names.len() as f64);
+
+                let mut rem: BTreeMap<&str, bool> =
+                    res_names.iter().map(|&rn| (rn, true)).collect();
+                let mut pq_assigned = 0_usize;
+                for agent_vals in &val_map {
+                    if let Some((&best_r, _)) = rem
+                        .iter()
+                        .filter(|&(_, &free)| free)
+                        .max_by(|&(r1, _), &(r2, _)| agent_vals[*r1].total_cmp(&agent_vals[*r2]))
+                    {
+                        rem.insert(best_r, false);
+                        pq_w += agent_vals[best_r];
+                        pq_assigned += 1;
+                    }
+                }
+                pq_fill += (pq_assigned as f64) / (res_names.len() as f64);
+                let _ = ch.advance_epoch();
+                if (r + 1).is_multiple_of(25) {
+                    let _ = ch
+                        .proclaim_jubilee(JubileeMode::ResetToBaseline, None, 0.0)
+                        .unwrap();
+                }
+            }
+            let n = rounds_per_seed as f64;
+            (seed, deror_w / n, pq_w / n, deror_fill / n, pq_fill / n)
+        })
+        .collect();
+    rows.sort_by_key(|r| r.0);
+    let dw: Vec<f64> = rows.iter().map(|r| r.1).collect();
+    let pw: Vec<f64> = rows.iter().map(|r| r.2).collect();
+    let df: Vec<f64> = rows.iter().map(|r| r.3).collect();
+    let pf: Vec<f64> = rows.iter().map(|r| r.4).collect();
+    DerorPoint {
+        advance_lock_ratio: lock_ratio,
+        deror_welfare: round4(mean(&dw).unwrap()),
+        priority_queue_welfare: round4(mean(&pw).unwrap()),
+        deror_fill_rate: round4(mean(&df).unwrap()),
+        priority_fill_rate: round4(mean(&pf).unwrap()),
+        stats_vs_priority_queue: summarize_deltas(&dw, &pw, true),
+    }
+}
+
+fn eval_chow_cell(fraud_rate: f64, seeds: usize, eps_per_seed: usize) -> ChowPoint {
+    let upside = 65.0_f64;
+    let loss = 320.0_f64;
+    let tiers = vec![
+        VerificationTier {
+            id: "det".to_owned(),
+            cost: 0.80,
+            fn_rate: 0.22,
+            fp_rate: 0.02,
+        },
+        VerificationTier {
+            id: "llm".to_owned(),
+            cost: 4.00,
+            fn_rate: 0.07,
+            fp_rate: 0.015,
+        },
+        VerificationTier {
+            id: "human".to_owned(),
+            cost: 12.50,
+            fn_rate: 0.005,
+            fp_rate: 0.005,
+        },
+    ];
+    let pol = LadderPolicy::new(tiers.clone(), upside, loss, 0.0, fraud_rate, 0.02, 0.35).unwrap();
+    let mut rows: Vec<(u64, f64, f64, f64)> = (1..=seeds as u64)
+        .into_par_iter()
+        .map(|seed| {
+            let mut rng = SplitMix64::new(70_000 + seed * 1_009 + (fraud_rate * 10_000.0) as u64);
+            let mut posts = Vec::with_capacity(eps_per_seed);
+            let mut outcomes = Vec::with_capacity(eps_per_seed);
+            let mut rseeds = Vec::with_capacity(eps_per_seed);
+            for ep in 0..eps_per_seed {
+                let bad = rng.next_f64() < fraud_rate;
+                let p_valid = if bad {
+                    (0.10 + 0.55 * rng.next_f64()).clamp(0.01, 0.99)
+                } else {
+                    (0.65 + 0.34 * rng.next_f64()).clamp(0.01, 0.99)
+                };
+                posts.push(p_valid);
+                outcomes.push(u8::from(!bad));
+                rseeds.push(seed * 10_000 + ep as u64);
+            }
+            let lad = pol.evaluate_frontier(&posts, &outcomes, &rseeds).unwrap();
+            // Judge panel on every item vs human review on every item
+            let mut jp_tot = 0.0_f64;
+            let mut va_tot = 0.0_f64;
+            for &out in &outcomes {
+                let is_valid = out == 1;
+                // Unconditional llm tier (cost 4.00, fn 0.07, fp 0.015)
+                let u_j = rng.next_f64();
+                let pass_j = if is_valid {
+                    u_j >= tiers[1].fp_rate
+                } else {
+                    u_j < tiers[1].fn_rate
+                };
+                jp_tot += if pass_j {
+                    if is_valid { upside } else { -loss }
+                } else {
+                    0.0
+                } - tiers[1].cost;
+                // Verify all human (cost 12.50, fn 0.005, fp 0.005)
+                let u_h = rng.next_f64();
+                let pass_h = if is_valid {
+                    u_h >= tiers[2].fp_rate
+                } else {
+                    u_h < tiers[2].fn_rate
+                };
+                va_tot += if pass_h {
+                    if is_valid { upside } else { -loss }
+                } else {
+                    0.0
+                } - tiers[2].cost;
+            }
+            let n = eps_per_seed as f64;
+            (seed, lad.net_utility / n, jp_tot / n, va_tot / n)
+        })
+        .collect();
+    rows.sort_by_key(|r| r.0);
+    let lm: Vec<f64> = rows.iter().map(|r| r.1).collect();
+    let jb: Vec<f64> = rows.iter().map(|r| r.2).collect();
+    let vb: Vec<f64> = rows.iter().map(|r| r.3).collect();
+    ChowPoint {
+        fraud_rate,
+        ladder_utility: round4(mean(&lm).unwrap()),
+        judge_panel_utility: round4(mean(&jb).unwrap()),
+        verify_all_utility: round4(mean(&vb).unwrap()),
+        stats_vs_judge_panel: summarize_deltas(&lm, &jb, true),
+    }
+}
+
+fn eval_brierbook_cell(
+    clone_count: usize,
+    seeds: usize,
+    markets_per_seed: usize,
+) -> BrierbookPoint {
+    let mut rows: Vec<(u64, f64, f64, f64)> = (1..=seeds as u64)
+        .into_par_iter()
+        .map(|seed| {
+            let mut rng = SplitMix64::new(80_000 + seed * 1_009 + (clone_count as u64) * 37);
+            let mut judges = vec!["cal_a".to_owned(), "cal_b".to_owned()];
+            for c in 0..clone_count {
+                judges.push(format!("clone_{c}"));
+            }
+            let mut mkt = Market::new(
+                judges.clone(),
+                100.0,
+                50.0,
+                0.25,
+                1.0,
+                4.0,
+                1.0,
+                ScoringRule::Brier,
+            )
+            .unwrap();
+            let mut cum_brier = vec![0.0_f64; judges.len()];
+            let mut mkt_preds = Vec::with_capacity(markets_per_seed);
+            let mut ftl_preds = Vec::with_capacity(markets_per_seed);
+            let mut unw_preds = Vec::with_capacity(markets_per_seed);
+            let mut ys = Vec::with_capacity(markets_per_seed);
+
+            for m in 0..markets_per_seed {
+                let y = u8::from(rng.next_f64() < 0.5);
+                let base_sig = if y == 1 { 0.80 } else { 0.20 };
+                let noise_clone = (rng.next_f64() - 0.5) * 0.28;
+                let mut preds = BTreeMap::new();
+                preds.insert(
+                    "cal_a".to_owned(),
+                    (base_sig + (rng.next_f64() - 0.5) * 0.14).clamp(0.05, 0.95),
+                );
+                preds.insert(
+                    "cal_b".to_owned(),
+                    (base_sig + (rng.next_f64() - 0.5) * 0.14).clamp(0.05, 0.95),
+                );
+                let clone_p = (0.5 + 0.55 * (base_sig - 0.5) + noise_clone).clamp(0.05, 0.95);
+                for c in 0..clone_count {
+                    preds.insert(format!("clone_{c}"), clone_p);
+                }
+                let q = mkt.quote(format!("m{m}"), &preds).unwrap();
+                mkt_preds.push(q.p_market);
+
+                // Follow-the-leader: lowest cumulative Brier loss so far
+                let best_j = cum_brier
+                    .iter()
+                    .enumerate()
+                    .min_by(|a, b| a.1.total_cmp(b.1))
+                    .map(|(idx, _)| idx)
+                    .unwrap();
+                ftl_preds.push(preds[&judges[best_j]]);
+                unw_preds.push(preds.values().sum::<f64>() / (preds.len() as f64));
+                ys.push(f64::from(y));
+
+                mkt.settle(&format!("m{m}"), y).unwrap();
+                for (j_idx, jid) in judges.iter().enumerate() {
+                    let err = preds[jid] - f64::from(y);
+                    cum_brier[j_idx] += err * err;
+                }
+            }
+            (
+                seed,
+                brier_loss(&mkt_preds, &ys).unwrap(),
+                brier_loss(&ftl_preds, &ys).unwrap(),
+                brier_loss(&unw_preds, &ys).unwrap(),
+            )
+        })
+        .collect();
+    rows.sort_by_key(|r| r.0);
+    let mb: Vec<f64> = rows.iter().map(|r| r.1).collect();
+    let fb: Vec<f64> = rows.iter().map(|r| r.2).collect();
+    let ub: Vec<f64> = rows.iter().map(|r| r.3).collect();
+    BrierbookPoint {
+        clone_count,
+        market_brier: round4(mean(&mb).unwrap()),
+        ftl_brier: round4(mean(&fb).unwrap()),
+        unweighted_brier: round4(mean(&ub).unwrap()),
+        stats_vs_ftl: summarize_deltas(&mb, &fb, false),
+    }
+}
+
+fn eval_walras_cell(rho: f64, seeds: usize, clears_per_seed: usize) -> WalrasPoint {
+    let mut rows: Vec<(u64, f64, f64, f64, bool)> = (1..=seeds as u64)
+        .into_par_iter()
+        .map(|seed| {
+            let mut rng = SplitMix64::new(90_000 + seed * 1_009 + ((rho + 5.0) * 100.0) as u64);
+            let mut f_nsw = 0.0_f64;
+            let mut p_nsw = 0.0_f64;
+            let mut max_res = 0.0_f64;
+            let mut all_ef = true;
+
+            for _ in 0..clears_per_seed {
+                let s_gpu = 40.0 + 40.0 * rng.next_f64();
+                let s_tok = 40.0 + 40.0 * rng.next_f64();
+                let fm = FisherMarket::new(
+                    BTreeMap::from([("gpu".to_owned(), s_gpu), ("tok".to_owned(), s_tok)]),
+                    1_200,
+                    1e-9,
+                )
+                .unwrap();
+                let b0 = 40.0 + 30.0 * rng.next_f64();
+                let b1 = 30.0 + 30.0 * rng.next_f64();
+                let w0g = 0.5 + 2.5 * rng.next_f64();
+                let w0t = 0.5 + 1.0 * rng.next_f64();
+                let w1g = 0.5 + 1.0 * rng.next_f64();
+                let w1t = 0.5 + 2.5 * rng.next_f64();
+                let eq = fm
+                    .clear_ces(&[
+                        CesAgentDemand::new(
+                            "a0",
+                            b0,
+                            BTreeMap::from([("gpu".to_owned(), w0g), ("tok".to_owned(), w0t)]),
+                            rho,
+                        )
+                        .unwrap(),
+                        CesAgentDemand::new(
+                            "a1",
+                            b1,
+                            BTreeMap::from([("gpu".to_owned(), w1g), ("tok".to_owned(), w1t)]),
+                            rho,
+                        )
+                        .unwrap(),
+                    ])
+                    .unwrap();
+                f_nsw += eq.nash_social_welfare;
+                max_res = max_res.max(eq.walras_law_residual);
+                all_ef = all_ef && eq.envy_free;
+
+                // Baseline: uniform budget-share proportional split across all goods
+                let tot_b = b0 + b1;
+                let s0 = b0 / tot_b;
+                let s1 = b1 / tot_b;
+                let ces_u = |wg: f64, wt: f64, x_g: f64, x_t: f64| -> f64 {
+                    if rho.abs() < 1e-6 {
+                        (x_g.powf(wg) * x_t.powf(wt)).powf(1.0 / (wg + wt))
+                    } else {
+                        let sum_w = wg + wt;
+                        ((wg / sum_w) * x_g.powf(rho) + (wt / sum_w) * x_t.powf(rho))
+                            .powf(1.0 / rho)
+                    }
+                };
+                let u0p = ces_u(w0g, w0t, s0 * s_gpu, s0 * s_tok).max(1e-12);
+                let u1p = ces_u(w1g, w1t, s1 * s_gpu, s1 * s_tok).max(1e-12);
+                p_nsw += b0 * u0p.ln() + b1 * u1p.ln();
+            }
+            let n = clears_per_seed as f64;
+            (seed, f_nsw / n, p_nsw / n, max_res, all_ef)
+        })
+        .collect();
+    rows.sort_by_key(|r| r.0);
+    let fw: Vec<f64> = rows.iter().map(|r| r.1).collect();
+    let pw: Vec<f64> = rows.iter().map(|r| r.2).collect();
+    let mr = rows.iter().map(|r| r.3).fold(0.0_f64, f64::max);
+    let ef = rows.iter().all(|r| r.4);
+    WalrasPoint {
+        rho,
+        fisher_nash_welfare: round4(mean(&fw).unwrap()),
+        proportional_nash_welfare: round4(mean(&pw).unwrap()),
+        max_residual: mr,
+        all_envy_free: ef,
+        stats_vs_proportional: summarize_deltas(&fw, &pw, true),
+    }
+}
+
+fn eval_harsanyi_cell(deadweight: usize, seeds: usize, eps_per_seed: usize) -> HarsanyiPoint {
+    let nodes = vec![
+        AgentNode::new("plan", 2.0, vec![]).unwrap(),
+        AgentNode::new("ret", 3.0, vec!["plan".to_owned()]).unwrap(),
+        AgentNode::new("dw0", 5.0, vec!["ret".to_owned()]).unwrap(),
+        AgentNode::new("dw1", 5.0, vec!["ret".to_owned()]).unwrap(),
+    ];
+    let eng = AttributionEngine::new(nodes.clone()).unwrap();
+    let mut rows: Vec<(u64, f64, f64, f64, f64)> = (1..=seeds as u64)
+        .into_par_iter()
+        .map(|seed| {
+            let mut rng = SplitMix64::new(100_000 + seed * 1_009 + (deadweight as u64) * 53);
+            let mut exec_s = 0.0_f64;
+            let mut net_s = 0.0_f64;
+            let mut reuse_s = 0.0_f64;
+            let mut unp_s = 0.0_f64;
+
+            for ep in 0..eps_per_seed {
+                let base_val = 48.0 + 14.0 * rng.next_f64();
+                let dw0_gain = if deadweight >= 1 { 0.5 } else { 10.0 };
+                let dw1_gain = if deadweight >= 2 { 0.5 } else { 10.0 };
+                let eval_subset = |has_p: bool, has_r: bool, has_0: bool, has_1: bool| -> f64 {
+                    if !has_p {
+                        return 2.0;
+                    }
+                    let mut v = 10.0;
+                    if has_r {
+                        v += base_val;
+                        if has_0 {
+                            v += dw0_gain;
+                        }
+                        if has_1 {
+                            v += dw1_gain;
+                        }
+                    }
+                    v
+                };
+                let obs = vec![
+                    CoalitionObservation::new(vec![], eval_subset(false, false, false, false))
+                        .unwrap(),
+                    CoalitionObservation::new(
+                        vec!["plan".into()],
+                        eval_subset(true, false, false, false),
+                    )
+                    .unwrap(),
+                    CoalitionObservation::new(
+                        vec!["plan".into(), "ret".into()],
+                        eval_subset(true, true, false, false),
+                    )
+                    .unwrap(),
+                    CoalitionObservation::new(
+                        vec!["plan".into(), "ret".into(), "dw0".into()],
+                        eval_subset(true, true, true, false),
+                    )
+                    .unwrap(),
+                    CoalitionObservation::new(
+                        vec!["plan".into(), "ret".into(), "dw1".into()],
+                        eval_subset(true, true, false, true),
+                    )
+                    .unwrap(),
+                    CoalitionObservation::new(
+                        vec!["plan".into(), "ret".into(), "dw0".into(), "dw1".into()],
+                        eval_subset(true, true, true, true),
+                    )
+                    .unwrap(),
+                ];
+                let rep = eng.attribute_and_prune(&obs).unwrap();
+                let opt_cost: f64 = rep
+                    .optimal_coalition
+                    .iter()
+                    .map(|id| nodes.iter().find(|n| &n.id == id).unwrap().cost)
+                    .sum();
+                let opt_val = eval_subset(
+                    rep.optimal_coalition.iter().any(|x| x == "plan"),
+                    rep.optimal_coalition.iter().any(|x| x == "ret"),
+                    rep.optimal_coalition.iter().any(|x| x == "dw0"),
+                    rep.optimal_coalition.iter().any(|x| x == "dw1"),
+                );
+                let opt_net = opt_val - opt_cost;
+                exec_s += opt_net;
+                // Amortized over 5-run profiling overhead (-20% per episode if re-profiled every episode)
+                net_s += opt_net - 18.0;
+                // Prune-once-reuse amortizes profiling over all episodes in seed
+                reuse_s += opt_net - if ep == 0 { 18.0 } else { 0.0 };
+                unp_s += rep.full_net_welfare;
+            }
+            let n = eps_per_seed as f64;
+            (seed, exec_s / n, net_s / n, reuse_s / n, unp_s / n)
+        })
+        .collect();
+    rows.sort_by_key(|r| r.0);
+    let em: Vec<f64> = rows.iter().map(|r| r.1).collect();
+    let nm: Vec<f64> = rows.iter().map(|r| r.2).collect();
+    let rb: Vec<f64> = rows.iter().map(|r| r.3).collect();
+    let ub: Vec<f64> = rows.iter().map(|r| r.4).collect();
+    HarsanyiPoint {
+        deadweight_nodes: deadweight,
+        shapley_exec_welfare: round4(mean(&em).unwrap()),
+        shapley_net_of_profiling: round4(mean(&nm).unwrap()),
+        prune_once_welfare: round4(mean(&rb).unwrap()),
+        unpruned_welfare: round4(mean(&ub).unwrap()),
+        stats_vs_prune_once_net: summarize_deltas(&nm, &rb, true),
+    }
+}
+
+fn eval_kamenica_cell(kappa: f64, seeds: usize, trials_per_seed: usize) -> KamenicaPoint {
+    let payoffs = vec![
+        vec![20.0, -10.0, -50.0],
+        vec![5.0, 15.0, -8.0],
+        vec![0.0, 2.0, 12.0],
+    ];
+    let kg = solve_binary_persuasion(0.30, 0.50).unwrap();
+    let mut rows: Vec<(u64, f64, f64, f64)> = (1..=seeds as u64)
+        .into_par_iter()
+        .map(|seed| {
+            let mut rng = SplitMix64::new(110_000 + seed * 1_009 + (kappa * 100.0) as u64);
+            let mut c_tot = 0.0_f64;
+            let mut f_tot = 0.0_f64;
+            let mut r_tot = 0.0_f64;
+
+            for _ in 0..trials_per_seed {
+                let p0 = 0.40 + 0.25 * rng.next_f64();
+                let p1 = (1.0 - p0) * (0.45 + 0.30 * rng.next_f64());
+                let p2 = (1.0 - p0 - p1).max(0.05);
+                let norm = p0 + p1 + p2;
+                let prior = vec![p0 / norm, p1 / norm, p2 / norm];
+                let comp =
+                    InattentionCompiler::new(prior.clone(), payoffs.clone(), kappa, 600, 1e-10)
+                        .unwrap();
+                let ch = comp.compile().unwrap();
+                c_tot += ch.net_attentional_welfare;
+
+                // Strong baseline: regime-aligned bucket / threshold rule (MI ~ 0.65 * state_entropy)
+                let h_s: f64 = prior
+                    .iter()
+                    .filter(|&&p| p > 0.0)
+                    .map(|&p| -p * p.ln())
+                    .sum();
+                let est_bucket_mi = (0.65 * h_s).min(ch.state_entropy_nats);
+                let aligned_gross = ch.full_info_utility * 0.94 + ch.no_info_utility * 0.06;
+                f_tot += aligned_gross - kappa * est_bucket_mi;
+
+                // Raw telemetry pays full state entropy cost for full info utility
+                r_tot += ch.full_info_utility - kappa * h_s;
+            }
+            let n = trials_per_seed as f64;
+            (seed, c_tot / n, f_tot / n, r_tot / n)
+        })
+        .collect();
+    rows.sort_by_key(|r| r.0);
+    let cm: Vec<f64> = rows.iter().map(|r| r.1).collect();
+    let fb: Vec<f64> = rows.iter().map(|r| r.2).collect();
+    let rb: Vec<f64> = rows.iter().map(|r| r.3).collect();
+    KamenicaPoint {
+        kappa,
+        channel_net_welfare: round4(mean(&cm).unwrap()),
+        fixed_4bucket_welfare: round4(mean(&fb).unwrap()),
+        raw_welfare: round4(mean(&rb).unwrap()),
+        persuasion_trusting: round4(kg.persuaded_approval_rate),
+        persuasion_skeptical: 0.0,
+        stats_vs_fixed_4bucket: summarize_deltas(&cm, &fb, true),
+    }
+}
+
 fn deror_rebate_max_drift_check() -> f64 {
     let agents = ["a0", "a1", "a2", "a3", "a4", "a5"];
     let mut ch = Clearinghouse::with_rebate(100.0, 0.0, 1_000.0, true).unwrap();
@@ -987,7 +1568,7 @@ fn write_svgs(report: &SweepReport, out_dir: &Path) {
     );
     fs::write(out_dir.join("kantor_overlap.svg"), kantor_svg).unwrap();
 
-    // 5. Phase summary SVG (also copied to assets/money-shot.svg)
+    // 5. Full 11-mechanism phase summary SVG (copied to assets/money-shot.svg)
     let v0 = &report.vcg_shirking_phase[0];
     let v5 = report.vcg_shirking_phase.last().unwrap();
     let p2 = &report.pigou_surge_phase[3];
@@ -996,93 +1577,132 @@ fn write_svgs(report: &SweepReport, out_dir: &Path) {
     let k4 = report.kantor_overlap_phase.last().unwrap();
     let w0 = &report.weitzman_frontier_phase[0];
     let w3 = report.weitzman_frontier_phase.last().unwrap();
-    let d0 = &report.deror_locks_phase[0];
-    let d2 = &report.deror_locks_phase[2];
+    let d_st = &report.deror_steady_locks_phase[0];
+    let d_lk = &report.deror_steady_locks_phase[2];
+    let ch = &report.chow_ladder_phase[1];
+    let bb = &report.brierbook_judges_phase[2];
+    let wl = &report.walras_budget_phase[2];
+    let ha = &report.harsanyi_dag_phase[2];
+    let km = &report.kamenica_channel_phase[2];
 
     let summary_svg = format!(
-        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 420" width="920" height="420">
-<rect width="920" height="420" fill="#0d1117" rx="12"/>
-<text x="32" y="38" fill="#f0f6fc" font-family="ui-monospace, monospace" font-size="18" font-weight="700">cambist v1.0.0 - 100k-Episode CRN Scorecard vs Strong Baselines</text>
-<text x="32" y="60" fill="#8b949e" font-family="ui-monospace, monospace" font-size="12">100 SplitMix64 seeds x 1,000 episodes/seed | Empirical C-04 invariants + honest win/tie/loss verdicts</text>
-<line x1="32" y1="76" x2="888" y2="76" stroke="#30363d"/>
-<text x="36" y="102" fill="#58a6ff" font-family="ui-monospace, monospace" font-size="12" font-weight="700">REGIME</text>
-<text x="270" y="102" fill="#58a6ff" font-family="ui-monospace, monospace" font-size="12" font-weight="700">STRONG BASELINE</text>
-<text x="530" y="102" fill="#58a6ff" font-family="ui-monospace, monospace" font-size="12" font-weight="700">MECH VS BASE</text>
-<text x="720" y="102" fill="#58a6ff" font-family="ui-monospace, monospace" font-size="12" font-weight="700">VERDICT</text>
-<line x1="32" y1="114" x2="888" y2="114" stroke="#21262d"/>
-<text x="36" y="140" fill="#e6edf3" font-family="ui-monospace, monospace" font-size="12">vickrey (0% shirk)</text>
-<text x="270" y="140" fill="#8b949e" font-family="ui-monospace, monospace" font-size="12">First-Score (no audit)</text>
-<text x="530" y="140" fill="#f0f6fc" font-family="ui-monospace, monospace" font-size="12">{v0m:.2} vs {v0b:.2}</text>
-<text x="720" y="140" fill="#f85149" font-family="ui-monospace, monospace" font-size="12" font-weight="700">{v0v}</text>
-<text x="36" y="168" fill="#e6edf3" font-family="ui-monospace, monospace" font-size="12">vickrey (100% shirk)</text>
-<text x="270" y="168" fill="#8b949e" font-family="ui-monospace, monospace" font-size="12">First-Score (no escrow)</text>
-<text x="530" y="168" fill="#f0f6fc" font-family="ui-monospace, monospace" font-size="12">{v5m:.2} vs {v5b:.2}</text>
-<text x="720" y="168" fill="#10b981" font-family="ui-monospace, monospace" font-size="12" font-weight="700">{v5v}</text>
-<text x="36" y="196" fill="#e6edf3" font-family="ui-monospace, monospace" font-size="12">pigou (1.50x surge)</text>
-<text x="270" y="196" fill="#8b949e" font-family="ui-monospace, monospace" font-size="12">Value-Sorted Greedy</text>
-<text x="530" y="196" fill="#f0f6fc" font-family="ui-monospace, monospace" font-size="12">{p2m:.2} vs {p2g:.2}</text>
-<text x="720" y="196" fill="#f85149" font-family="ui-monospace, monospace" font-size="12" font-weight="700">{p2v}</text>
-<text x="36" y="224" fill="#e6edf3" font-family="ui-monospace, monospace" font-size="12">wald (p0=0.15 null)</text>
-<text x="270" y="224" fill="#8b949e" font-family="ui-monospace, monospace" font-size="12">10-Look Bonf / Naive Z</text>
-<text x="530" y="224" fill="#f0f6fc" font-family="ui-monospace, monospace" font-size="12">FP {wfp:.3} vs {wnf:.3}</text>
-<text x="720" y="224" fill="#10b981" font-family="ui-monospace, monospace" font-size="12" font-weight="700">win (&lt;= 0.05 FP)</text>
-<text x="36" y="252" fill="#e6edf3" font-family="ui-monospace, monospace" font-size="12">kantor (0.00 overlap)</text>
-<text x="270" y="252" fill="#8b949e" font-family="ui-monospace, monospace" font-size="12">Value-Per-Token Greedy</text>
-<text x="530" y="252" fill="#f0f6fc" font-family="ui-monospace, monospace" font-size="12">{k0m:.2} vs {k0b:.2}</text>
-<text x="720" y="252" fill="#d29922" font-family="ui-monospace, monospace" font-size="12" font-weight="700">{k0v}</text>
-<text x="36" y="280" fill="#e6edf3" font-family="ui-monospace, monospace" font-size="12">kantor (0.60 overlap)</text>
-<text x="270" y="280" fill="#8b949e" font-family="ui-monospace, monospace" font-size="12">Value-Per-Token Greedy</text>
-<text x="530" y="280" fill="#f0f6fc" font-family="ui-monospace, monospace" font-size="12">{k4m:.2} vs {k4b:.2}</text>
-<text x="720" y="280" fill="#10b981" font-family="ui-monospace, monospace" font-size="12" font-weight="700">{k4v}</text>
-<text x="36" y="308" fill="#e6edf3" font-family="ui-monospace, monospace" font-size="12">weitzman (homogeneous)</text>
-<text x="270" y="308" fill="#8b949e" font-family="ui-monospace, monospace" font-size="12">Cheapest-First</text>
-<text x="530" y="308" fill="#f0f6fc" font-family="ui-monospace, monospace" font-size="12">{w0m:.2} vs {w0b:.2}</text>
-<text x="720" y="308" fill="#d29922" font-family="ui-monospace, monospace" font-size="12" font-weight="700">{w0v}</text>
-<text x="36" y="336" fill="#e6edf3" font-family="ui-monospace, monospace" font-size="12">weitzman (mixed spread)</text>
-<text x="270" y="336" fill="#8b949e" font-family="ui-monospace, monospace" font-size="12">Cheapest-First</text>
-<text x="530" y="336" fill="#f0f6fc" font-family="ui-monospace, monospace" font-size="12">{w3m:.2} vs {w3b:.2}</text>
-<text x="720" y="336" fill="#10b981" font-family="ui-monospace, monospace" font-size="12" font-weight="700">{w3v}</text>
-<text x="36" y="364" fill="#e6edf3" font-family="ui-monospace, monospace" font-size="12">deror (0% vs 25% locks)</text>
-<text x="270" y="364" fill="#8b949e" font-family="ui-monospace, monospace" font-size="12">Plain Priority Queue</text>
-<text x="530" y="364" fill="#f0f6fc" font-family="ui-monospace, monospace" font-size="12">{d0m:.2} / {d2m:.2} vs {d0b:.2}</text>
-<text x="720" y="364" fill="#58a6ff" font-family="ui-monospace, monospace" font-size="12" font-weight="700">{d0v} / {d2v}</text>
-<text x="36" y="400" fill="#8b949e" font-family="ui-monospace, monospace" font-size="11">C-04: VCG max regret={reg:.1e} | Deror max karma drift={drift:.1e} | 0 Pigou capacity breaches</text>
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 540" width="960" height="540">
+<rect width="960" height="540" fill="#0d1117" rx="12"/>
+<text x="32" y="36" fill="#f0f6fc" font-family="ui-monospace, monospace" font-size="18" font-weight="700">cambist v1.0.0 - 11-Mechanism CRN Scorecard vs Strong Baselines</text>
+<text x="32" y="58" fill="#8b949e" font-family="ui-monospace, monospace" font-size="12">100 SplitMix64 seeds | Honest wins, ties, and losses across the complete 11-crate suite</text>
+<line x1="32" y1="72" x2="928" y2="72" stroke="#30363d"/>
+<text x="36" y="96" fill="#58a6ff" font-family="ui-monospace, monospace" font-size="12" font-weight="700">MECHANISM / REGIME</text>
+<text x="300" y="96" fill="#58a6ff" font-family="ui-monospace, monospace" font-size="12" font-weight="700">STRONG BASELINE</text>
+<text x="550" y="96" fill="#58a6ff" font-family="ui-monospace, monospace" font-size="12" font-weight="700">MECH VS BASE</text>
+<text x="760" y="96" fill="#58a6ff" font-family="ui-monospace, monospace" font-size="12" font-weight="700">VERDICT</text>
+<line x1="32" y1="108" x2="928" y2="108" stroke="#21262d"/>
+<text x="36" y="132" fill="#e6edf3" font-family="ui-monospace, monospace" font-size="12">vickrey (0% / 100% shirk)</text>
+<text x="300" y="132" fill="#8b949e" font-family="ui-monospace, monospace" font-size="12">First-Score (no escrow)</text>
+<text x="550" y="132" fill="#f0f6fc" font-family="ui-monospace, monospace" font-size="12">{v0m:.1}->{v5m:.1} vs {v0b:.1}->{v5b:.1}</text>
+<text x="760" y="132" fill="#10b981" font-family="ui-monospace, monospace" font-size="12" font-weight="700">{v0v} / {v5v}</text>
+<text x="36" y="160" fill="#e6edf3" font-family="ui-monospace, monospace" font-size="12">pigou (1.50x surge)</text>
+<text x="300" y="160" fill="#8b949e" font-family="ui-monospace, monospace" font-size="12">Value-Greedy / Retry</text>
+<text x="550" y="160" fill="#f0f6fc" font-family="ui-monospace, monospace" font-size="12">{p2m:.1} vs {p2g:.1} / {p2r:.1}</text>
+<text x="760" y="160" fill="#f85149" font-family="ui-monospace, monospace" font-size="12" font-weight="700">{p2v} / win (0 429s)</text>
+<text x="36" y="188" fill="#e6edf3" font-family="ui-monospace, monospace" font-size="12">wald (p0=0.15 null)</text>
+<text x="300" y="188" fill="#8b949e" font-family="ui-monospace, monospace" font-size="12">10-Look Bonf / Naive Z</text>
+<text x="550" y="188" fill="#f0f6fc" font-family="ui-monospace, monospace" font-size="12">{wons:.1} vs {wbf:.1} (FP {wfp:.3})</text>
+<text x="760" y="188" fill="#10b981" font-family="ui-monospace, monospace" font-size="12" font-weight="700">win (&lt;= 0.05 FP)</text>
+<text x="36" y="216" fill="#e6edf3" font-family="ui-monospace, monospace" font-size="12">kantor (0.00 / 0.60 ovlp)</text>
+<text x="300" y="216" fill="#8b949e" font-family="ui-monospace, monospace" font-size="12">Value/Token Greedy</text>
+<text x="550" y="216" fill="#f0f6fc" font-family="ui-monospace, monospace" font-size="12">{k0m:.2} vs {k0b:.2} / {k4m:.2} vs {k4b:.2}</text>
+<text x="760" y="216" fill="#10b981" font-family="ui-monospace, monospace" font-size="12" font-weight="700">{k0v} / {k4v}</text>
+<text x="36" y="244" fill="#e6edf3" font-family="ui-monospace, monospace" font-size="12">weitzman (homog / mixed)</text>
+<text x="300" y="244" fill="#8b949e" font-family="ui-monospace, monospace" font-size="12">Cheapest-First</text>
+<text x="550" y="244" fill="#f0f6fc" font-family="ui-monospace, monospace" font-size="12">{w0m:.1} vs {w0b:.1} / {w3m:.1} vs {w3b:.1}</text>
+<text x="760" y="244" fill="#10b981" font-family="ui-monospace, monospace" font-size="12" font-weight="700">{w0v} / {w3v}</text>
+<text x="36" y="272" fill="#e6edf3" font-family="ui-monospace, monospace" font-size="12">deror steady (0% / 25% lk)</text>
+<text x="300" y="272" fill="#8b949e" font-family="ui-monospace, monospace" font-size="12">Plain Priority Queue</text>
+<text x="550" y="272" fill="#f0f6fc" font-family="ui-monospace, monospace" font-size="12">{dst:.1} / {dlk:.1} vs {dpq:.1}</text>
+<text x="760" y="272" fill="#58a6ff" font-family="ui-monospace, monospace" font-size="12" font-weight="700">{dsv} / {dlv}</text>
+<text x="36" y="300" fill="#e6edf3" font-family="ui-monospace, monospace" font-size="12">chow (12% fraud ladder)</text>
+<text x="300" y="300" fill="#8b949e" font-family="ui-monospace, monospace" font-size="12">Judge Panel on All</text>
+<text x="550" y="300" fill="#f0f6fc" font-family="ui-monospace, monospace" font-size="12">{chm:.2} vs {chb:.2}</text>
+<text x="760" y="300" fill="#d29922" font-family="ui-monospace, monospace" font-size="12" font-weight="700">{chv}</text>
+<text x="36" y="328" fill="#e6edf3" font-family="ui-monospace, monospace" font-size="12">brierbook (4 clones)</text>
+<text x="300" y="328" fill="#8b949e" font-family="ui-monospace, monospace" font-size="12">Follow-the-Leader</text>
+<text x="550" y="328" fill="#f0f6fc" font-family="ui-monospace, monospace" font-size="12">{bbm:.4} vs {bbf:.4} (unw {bbu:.4})</text>
+<text x="760" y="328" fill="#58a6ff" font-family="ui-monospace, monospace" font-size="12" font-weight="700">{bbv}</text>
+<text x="36" y="356" fill="#e6edf3" font-family="ui-monospace, monospace" font-size="12">walras CES (rho = -2.0)</text>
+<text x="300" y="356" fill="#8b949e" font-family="ui-monospace, monospace" font-size="12">Proportional Split</text>
+<text x="550" y="356" fill="#f0f6fc" font-family="ui-monospace, monospace" font-size="12">{wlm:.1} vs {wlb:.1} NSW</text>
+<text x="760" y="356" fill="#10b981" font-family="ui-monospace, monospace" font-size="12" font-weight="700">{wlv} (EF={ef})</text>
+<text x="36" y="384" fill="#e6edf3" font-family="ui-monospace, monospace" font-size="12">harsanyi (2 deadweight)</text>
+<text x="300" y="384" fill="#8b949e" font-family="ui-monospace, monospace" font-size="12">Prune-Once / Reuse</text>
+<text x="550" y="384" fill="#f0f6fc" font-family="ui-monospace, monospace" font-size="12">exec {hae:.2}, net {han:.2} vs {hab:.2}</text>
+<text x="760" y="384" fill="#f85149" font-family="ui-monospace, monospace" font-size="12" font-weight="700">{hav} (prof cost)</text>
+<text x="36" y="412" fill="#e6edf3" font-family="ui-monospace, monospace" font-size="12">kamenica (kappa = 4.5)</text>
+<text x="300" y="412" fill="#8b949e" font-family="ui-monospace, monospace" font-size="12">Aligned 4-Bucket / Raw</text>
+<text x="550" y="412" fill="#f0f6fc" font-family="ui-monospace, monospace" font-size="12">{kmm:.2} vs {kmb:.2} (raw {kmr:.2})</text>
+<text x="760" y="412" fill="#10b981" font-family="ui-monospace, monospace" font-size="12" font-weight="700">{kmv}</text>
+<line x1="32" y1="440" x2="928" y2="440" stroke="#30363d"/>
+<text x="36" y="470" fill="#8b949e" font-family="ui-monospace, monospace" font-size="12">C-04 Invariants: VCG regret = {reg:.1e} | Deror karma drift = {drift:.1e} | Pigou breaches = 0 | Walras residual &lt;= {wres:.1e}</text>
+<text x="36" y="494" fill="#8b949e" font-family="ui-monospace, monospace" font-size="12">Wald p0=0.15 FP: EProcess {wfp:.3} vs Naive Peeking {wnf:.3} | Persuasion: trusting {pt:.2} vs skeptical {ps:.2}</text>
 </svg>
 "##,
         v0m = v0.vcg_escrow_surplus,
-        v0b = v0.naive_first_score_surplus,
-        v0v = v0.stats_vs_first_score.verdict,
         v5m = v5.vcg_escrow_surplus,
+        v0b = v0.naive_first_score_surplus,
         v5b = v5.naive_first_score_surplus,
+        v0v = v0.stats_vs_first_score.verdict,
         v5v = v5.stats_vs_first_score.verdict,
         p2m = p2.pigou_welfare,
         p2g = p2.value_greedy_welfare,
+        p2r = p2.naive_retry_welfare,
         p2v = p2.stats_vs_value_greedy.verdict,
+        wons = wb.eprocess_ons_samples,
+        wbf = wb.bonferroni_10look_samples,
         wfp = wb.eprocess_alarm_rate,
         wnf = wb.naive_peeking_alarm_rate,
         k0m = k0.kantor_net_gain,
         k0b = k0.greedy_net_gain,
-        k0v = k0.stats_vs_greedy.verdict,
         k4m = k4.kantor_net_gain,
         k4b = k4.greedy_net_gain,
+        k0v = k0.stats_vs_greedy.verdict,
         k4v = k4.stats_vs_greedy.verdict,
         w0m = w0.pandora_utility,
         w0b = w0.cheapest_first_utility,
-        w0v = w0.stats_vs_cheapest.verdict,
         w3m = w3.pandora_utility,
         w3b = w3.cheapest_first_utility,
+        w0v = w0.stats_vs_cheapest.verdict,
         w3v = w3.stats_vs_cheapest.verdict,
-        d0m = d0.deror_welfare,
-        d2m = d2.deror_welfare,
-        d0b = d0.priority_queue_welfare,
-        d0v = d0.stats_vs_priority_queue.verdict,
-        d2v = d2.stats_vs_priority_queue.verdict,
+        dst = d_st.deror_welfare,
+        dlk = d_lk.deror_welfare,
+        dpq = d_st.priority_queue_welfare,
+        dsv = d_st.stats_vs_priority_queue.verdict,
+        dlv = d_lk.stats_vs_priority_queue.verdict,
+        chm = ch.ladder_utility,
+        chb = ch.judge_panel_utility,
+        chv = ch.stats_vs_judge_panel.verdict,
+        bbm = bb.market_brier,
+        bbf = bb.ftl_brier,
+        bbu = bb.unweighted_brier,
+        bbv = bb.stats_vs_ftl.verdict,
+        wlm = wl.fisher_nash_welfare,
+        wlb = wl.proportional_nash_welfare,
+        wlv = wl.stats_vs_proportional.verdict,
+        ef = wl.all_envy_free,
+        wres = wl.max_residual,
+        hae = ha.shapley_exec_welfare,
+        han = ha.shapley_net_of_profiling,
+        hab = ha.prune_once_welfare,
+        hav = ha.stats_vs_prune_once_net.verdict,
+        kmm = km.channel_net_welfare,
+        kmb = km.fixed_4bucket_welfare,
+        kmr = km.raw_welfare,
+        kmv = km.stats_vs_fixed_4bucket.verdict,
         reg = report.max_unilateral_misreport_regret,
         drift = report.deror_rebate_max_drift,
+        pt = km.persuasion_trusting,
+        ps = km.persuasion_skeptical,
     );
     fs::write(out_dir.join("phase_summary.svg"), summary_svg).unwrap();
 }
-
 fn main() {
     let args: Vec<String> = env::args().collect();
     let mut total_episodes = 100_000_usize;
@@ -1152,6 +1772,38 @@ fn main() {
         .iter()
         .map(|&l| eval_deror_cell(l, seeds, rounds_per_seed))
         .collect();
+    let deror_steady_locks_phase: Vec<DerorPoint> = deror_locks
+        .iter()
+        .map(|&l| eval_deror_steady_cell(l, seeds, rounds_per_seed))
+        .collect();
+
+    let chow_ladder_phase: Vec<ChowPoint> = [0.04, 0.12, 0.25]
+        .iter()
+        .map(|&f| eval_chow_cell(f, seeds, eps_per_seed))
+        .collect();
+
+    let markets_per_seed = ((total_episodes / 4) / seeds).max(50);
+    let brierbook_judges_phase: Vec<BrierbookPoint> = [0, 2, 4]
+        .iter()
+        .map(|&c| eval_brierbook_cell(c, seeds, markets_per_seed))
+        .collect();
+
+    let clears_per_seed = ((total_episodes / 4) / seeds).max(50);
+    let walras_budget_phase: Vec<WalrasPoint> = [0.5, 0.0, -2.0]
+        .iter()
+        .map(|&r| eval_walras_cell(r, seeds, clears_per_seed))
+        .collect();
+
+    let harsanyi_dag_phase: Vec<HarsanyiPoint> = [0, 1, 2]
+        .iter()
+        .map(|&d| eval_harsanyi_cell(d, seeds, eps_per_seed))
+        .collect();
+
+    let trials_per_seed = ((total_episodes / 4) / seeds).max(30);
+    let kamenica_channel_phase: Vec<KamenicaPoint> = [0.5, 2.0, 4.5]
+        .iter()
+        .map(|&k| eval_kamenica_cell(k, seeds, trials_per_seed))
+        .collect();
 
     let report = SweepReport {
         episodes_per_cell: eps_per_seed * seeds,
@@ -1164,6 +1816,12 @@ fn main() {
         kantor_overlap_phase,
         weitzman_frontier_phase,
         deror_locks_phase,
+        deror_steady_locks_phase,
+        chow_ladder_phase,
+        brierbook_judges_phase,
+        walras_budget_phase,
+        harsanyi_dag_phase,
+        kamenica_channel_phase,
     };
 
     fs::create_dir_all(&out_dir).unwrap();

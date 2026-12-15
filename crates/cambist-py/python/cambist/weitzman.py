@@ -1,3 +1,3 @@
-from ._cambist.weitzman import CandidateBox, PandoraScheduler, SearchStep
+from ._cambist.weitzman import BoxReservation, CandidateBox, PandoraScheduler, SearchStep
 
-__all__ = ['CandidateBox', 'PandoraScheduler', 'SearchStep']
+__all__ = ['BoxReservation', 'CandidateBox', 'PandoraScheduler', 'SearchStep']

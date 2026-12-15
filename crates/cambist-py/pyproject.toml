@@ -25,6 +25,9 @@ classifiers = [
     "Typing :: Typed",
 ]
 
+[project.scripts]
+cambist-wald = "cambist.wald_cli:main"
+
 [project.urls]
 Homepage = "https://david-engelmann.github.io/cambist"
 Repository = "https://github.com/david-engelmann/cambist"

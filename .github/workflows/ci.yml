@@ -35,7 +35,9 @@ jobs:
       - name: Build Rustdoc without warnings
         run: cargo doc --workspace --no-deps
       - name: Run Rust workspace unit, invariant & doctests
-        run: cargo test --workspace
+        run: |
+          cargo test --workspace
+          cargo run -p cambist --example clearing_floor
       - name: Build WASM target for playground
         run: wasm-pack build crates/cambist-wasm --target web --release --out-dir ../../web/src/wasm
       - name: Build and verify web playground
@@ -50,3 +52,4 @@ jobs:
           ./.venv/bin/maturin develop --release --manifest-path crates/cambist-py/Cargo.toml
           ./.venv/bin/mypy --strict crates/cambist-py/python/cambist tests/
           ./.venv/bin/pytest -v tests/
+          ./.venv/bin/python examples/quickstart.py
