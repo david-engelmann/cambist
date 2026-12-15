@@ -41,3 +41,29 @@ For every mechanism vs. baseline comparison across the `S = 100` seeds:
 - **Mechanisms:** `Clearinghouse` Walrasian + Karma matching (`deror`) vs. Plain Priority Queue (strong baseline) vs. Advance-Locked Walrasian.
 - **Grid:** Advance-lock reservation ratio in `[0.00, 0.10, 0.25, 0.40]`, 100 seeds x 500 matching rounds per cell.
 - **Pre-registered Hypothesis:** At `0.00` advance locks, Walrasian matching achieves near-100% fill and beats FIFO/priority queue on allocative welfare; advance locking degrades fill rate cleanly as lock fraction rises.
+
+## Amendment 1: Steady-State Deror + Sweeps 7-11 (Full 11-Mechanism Coverage)
+
+**Locked BEFORE adding Sweeps 7-11 or `deror` steady-state execution to `crates/cambist-bench`.**
+All runs continue on the exact `SplitMix64` schedule (`100` seeds `1..=100`, `--episodes 100000`) with zero post-hoc tuning.
+
+### Sweep 6b: `deror_steady_locks_phase` (`deror`)
+- **Mechanisms:** Closed-loop `Clearinghouse::match_walrasian` with periodic yield credit (`+2.0` per round for non-winning yielders) and periodic Jubilee reset every 25 rounds (`JubileeMode::ResetToBaseline`), vs. Plain Priority Queue across advance-lock ratios `[0.00, 0.10, 0.25, 0.40]`. Kept strictly separate from Sweep 6 unreplenished `2%` demurrage arm.
+
+### Sweep 7: `chow_ladder_phase` (`chow`)
+- **Mechanisms:** `LadderPolicy::decide_cascade` / `decide` vs. Unconditional `judge_panel` (`llm_judge` on every item) vs. `verify_all` (`human_review` on every item).
+- **Grid:** Fraud rates in `[0.04, 0.12, 0.25]` across 100 seeds x 1,000 items/seed.
+
+### Sweep 8: `brierbook_judges_phase` (`brierbook`)
+- **Mechanisms:** `Market` (no oracle judge, correlation-penalized pooling) vs. `follow_the_leader` (most accurate past judge) vs. Unweighted average across `[0, 2, 4]` correlated clone judges.
+- **Grid:** 100 seeds x 250 settled markets per seed (`eval_events = 25,000` per clone cell).
+
+### Sweep 9: `walras_budget_phase` (`walras`)
+- **Mechanisms:** `FisherMarket::clear_ces` / `clear_leontief` vs. Proportional Split allocation across CES substitution `rho` in `[0.5, 0.0, -2.0]`.
+- **Invariants verified:** `walras_law_residual <= 1e-9` and `envy_free == true` across all equilibrium clears.
+
+### Sweep 10: `harsanyi_dag_phase` (`harsanyi`)
+- **Mechanisms:** `AttributionEngine` Shapley DAG pruning vs. `prune_once_reuse` (profile once then reuse) vs. Unpruned DAG across `[0, 1, 2]` deadweight steps, reporting both pure execution welfare and net welfare including `2^n` profiling runs.
+
+### Sweep 11: `kamenica_channel_phase` (`kamenica`)
+- **Mechanisms:** `InattentionCompiler` rational-inattention channel vs. Regime-Aligned `fixed_4bucket` telemetry vs. Uncompressed raw signal across `info_cost_per_nat` in `[0.5, 2.0, 4.5]`, plus `solve_binary_persuasion` approval delta under trusting vs. skeptical receivers.
