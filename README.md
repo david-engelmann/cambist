@@ -15,7 +15,7 @@
 [![unsafe forbidden](https://img.shields.io/badge/unsafe-forbidden-10B981?style=flat-square&logo=rust)](https://github.com/david-engelmann/cambist/blob/main/CONTRACT.md)
 [![License: MIT](https://img.shields.io/badge/license-MIT-F59E0B?style=flat-square)](https://github.com/david-engelmann/cambist/blob/main/LICENSE)
 
-[**Playground**](https://david-engelmann.github.io/cambist) | [**Did It Work?**](#did-it-actually-work) | [**Quickstart**](#30-second-quickstart) | [**Architecture Docs**](https://github.com/david-engelmann/cambist/blob/main/docs/README.md) | [**Modules**](#feature-flags--modules)
+[**Playground**](https://david-engelmann.github.io/cambist) | [**Empirical Report (`scalepan`)**](https://david-engelmann.github.io/scalepan/) | [**Did It Work?**](#did-it-actually-work) | [**Quickstart**](#30-second-quickstart) | [**Architecture Docs**](https://github.com/david-engelmann/cambist/blob/main/docs/README.md) | [**Modules**](#feature-flags--modules)
 
 </div>
 
@@ -115,6 +115,8 @@ step = floor.step(
 )
 print(step.admitted, step.winner_id, step.verification_regime, round(step.wald_e_value, 3))
 ```
+
+For the independent 5-seed Round v0.5 baseline audit across all 11 individual crates (including Q16 `TierCalibrator` and Q17 `pigou` stability findings), see the live [`scalepan` Empirical Report](https://david-engelmann.github.io/scalepan/) and [`david-engelmann/scalepan`](https://github.com/david-engelmann/scalepan).
 
 ## Feature Flags & Modules
 

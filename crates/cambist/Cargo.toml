@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 authors.workspace = true
 repository.workspace = true
+homepage.workspace = true
 description = "Unified agent-economics and mechanism-design suite re-exporting all 11 Rust mechanism crates plus the embedded scalepan CRN core and ClearingFloor pipeline"
 readme = "../../README.md"
 documentation = "https://docs.rs/cambist"
