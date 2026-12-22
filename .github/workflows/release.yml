@@ -117,13 +117,15 @@ jobs:
   publish-crates:
     name: Publish to crates.io
     needs: [release]
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: always() && ((startsWith(github.ref, 'refs/tags/v') && needs.release.result == 'success') || (github.event_name == 'workflow_dispatch' && inputs.publish_release_tag != ''))
     runs-on: ubuntu-latest
     permissions:
       id-token: write
       contents: read
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.publish_release_tag || github.ref }}
       - uses: dtolnay/rust-toolchain@stable
       - uses: rust-lang/crates-io-auth-action@v1
         id: auth
@@ -135,17 +137,25 @@ jobs:
   publish-pypi:
     name: Publish to PyPI (Trusted Publishing)
     needs: [release]
-    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.publish_release_tag != '')
+    if: always() && ((startsWith(github.ref, 'refs/tags/v') && needs.release.result == 'success') || (github.event_name == 'workflow_dispatch' && inputs.publish_release_tag != ''))
     runs-on: ubuntu-latest
     environment:
       name: pypi
       url: https://pypi.org/p/cambist
     permissions:
       id-token: write
+      contents: read
     steps:
       - uses: actions/download-artifact@v4
         if: github.event_name != 'workflow_dispatch'
         with:
           path: dist
           merge-multiple: true
+      - name: Download release assets for dispatch
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p dist
+          gh release download "${{ inputs.publish_release_tag }}" --dir dist --repo "${{ github.repository }}"
       - uses: pypa/gh-action-pypi-publish@release/v1
