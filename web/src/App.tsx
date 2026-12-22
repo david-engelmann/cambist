@@ -294,7 +294,7 @@ export function App() {
   const isEmbed = useMemo(() => new URLSearchParams(window.location.search).get("embed") === "1", []);
   const rootRef = useRef<HTMLDivElement | null>(null);
   const [ready, setReady] = useState(false);
-  const [version, setVersion] = useState("1.0.0");
+  const [version, setVersion] = useState("1.0.1");
   const [tab, setTab] = useState<TabId>("vcg");
   const [seed, setSeed] = useState(42);
   const [verdictFilter, setVerdictFilter] = useState<"all" | "win" | "tie" | "loss">("all");
@@ -657,7 +657,9 @@ export function App() {
           <a href="https://github.com/david-engelmann/cambist/blob/main/CONTRACT.md" target="_blank" rel="noreferrer">CONTRACT.md</a>
           <a href="https://github.com/david-engelmann/cambist/blob/main/benchmarks/SCENARIO.md" target="_blank" rel="noreferrer">SCENARIO.md</a>
           <a href="https://crates.io/crates/cambist" target="_blank" rel="noreferrer">crates.io</a>
+          <a href="https://docs.rs/cambist" target="_blank" rel="noreferrer">docs.rs</a>
           <a href="https://pypi.org/project/cambist/" target="_blank" rel="noreferrer">PyPI</a>
+          <a href="https://david-engelmann.github.io/scalepan/" target="_blank" rel="noreferrer">Empirical Report (scalepan)</a>
         </footer>
       )}
     </div>

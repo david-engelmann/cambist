@@ -19,7 +19,7 @@ import cambist.weitzman
 
 
 def test_version() -> None:
-    assert cambist.__version__ == "1.0.0"
+    assert cambist.__version__ == "1.0.1"
 
 
 def test_vickrey_parity() -> None:

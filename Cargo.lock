@@ -20,7 +20,7 @@ checksum = "87a0cf66fd1eb2fb7b822cb78370d82303750809bc6ba855f3f58e517d3238db"
 
 [[package]]
 name = "cambist"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "brierbook",
  "chow",
@@ -39,7 +39,7 @@ dependencies = [
 
 [[package]]
 name = "cambist-bench"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "cambist",
  "rayon",
@@ -49,7 +49,7 @@ dependencies = [
 
 [[package]]
 name = "cambist-py"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "cambist",
  "pyo3",
@@ -57,7 +57,7 @@ dependencies = [
 
 [[package]]
 name = "cambist-wasm"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "cambist",
  "serde",
